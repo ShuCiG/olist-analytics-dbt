@@ -126,6 +126,7 @@ def api(
 class FakeSession:
     def __init__(self, responses: dict[str, Any]) -> None:
         self.responses = responses
+        self.post_bodies: list[Any] = []
 
     def _reply(self, url: str):
         body = self.responses[url]
@@ -142,6 +143,7 @@ class FakeSession:
         return self._reply(url)
 
     def post(self, url: str, json: Any = None):
+        self.post_bodies.append(json)
         return self._reply(url)
 
 
@@ -282,3 +284,12 @@ def test_conditional_binding_widened_to_unconditional_is_reported() -> None:
     # The condition removed in the console: the janitor could delete any dataset
     found = _conditional_case(None)
     assert any("datasetJanitor" in line and "condition" not in line for line in found), found
+
+
+def test_policies_are_requested_in_version_3() -> None:
+    # Version 1 hides a conditional binding's condition (role comes back as <role>_withcond_<hash>)
+    m = iam_drift.managed(STATE)
+    session = FakeSession(api())
+    iam_drift.read_live(session, m)
+    assert session.post_bodies
+    assert all(b == {"options": {"requestedPolicyVersion": 3}} for b in session.post_bodies)

@@ -142,7 +142,9 @@ def read_live(session: Any, m: Managed) -> Live:
     """The live IAM of what `m` covers. `session`: an authorized requests session."""
 
     def get(url: str, post: bool = False) -> dict[str, Any]:
-        resp = session.post(url, json={}) if post else session.get(url)
+        # Version 3: without it GCP hides a binding's condition and renames the role
+        # to <role>_withcond_<hash> (the janitor binding, D137)
+        resp = session.post(url, json={"options": {"requestedPolicyVersion": 3}}) if post else session.get(url)
         resp.raise_for_status()
         return resp.json()
 
