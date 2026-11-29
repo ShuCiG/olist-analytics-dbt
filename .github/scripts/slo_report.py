@@ -14,7 +14,9 @@ Targets and windows: data-product/slo.yaml.
         --runs runs.json                                                             # local
 
 Writes <out>/index.html and <out>/data.json. In GitHub Actions it also sets the step
-output `alerts` (JSON list of the SLOs that call for an email, for job `notify-slo`).
+output `alerts` (JSON list of the SLOs that call for an email, for job `notify-slo`):
+the flagged ones whose state is new or worse than in `--previous` (the data.json of the
+last deploy, a URL or a file), so a state that stays does not repeat the email (#401).
 """
 
 import argparse
@@ -23,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +48,20 @@ def load_site():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_previous(source: str | None) -> dict[str, Any] | None:
+    """The last published data.json (URL or file); None when absent or unreadable."""
+    if not source:
+        return None
+    try:
+        if source.startswith(("http://", "https://")):
+            with urllib.request.urlopen(source, timeout=20) as response:
+                return json.load(response)
+        return json.loads(Path(source).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"No previous SLO report ({error}): every flagged SLO counts as new")
+        return None
 
 
 def model_rows_bigquery(since: date) -> list[tuple[date, str, int, int]]:
@@ -122,6 +139,7 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--duckdb", help="read the model from this DuckDB file instead of BigQuery prod")
     parser.add_argument("--runs", type=Path, help="gh run list JSON instead of calling gh (local check)")
+    parser.add_argument("--previous", help="data.json of the last deploy (URL or file): email only new or worse states")
     parser.add_argument("--today", type=date.fromisoformat, default=datetime.now(UTC).date())
     args = parser.parse_args()
 
@@ -137,8 +155,8 @@ def main() -> None:
 
     for s in report["slos"]:
         print(slo.describe(s))
-    flagged = report["alerts"]
-    print(f"{len(flagged)} SLO(s) call for an email")
+    flagged = slo.new_or_worse(report["alerts"], load_previous(args.previous))
+    print(f"{len(report['alerts'])} SLO(s) flagged, {len(flagged)} new or worse: call for an email")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as f:
             f.write(f"alerts={json.dumps(flagged, separators=(',', ':'))}\n")

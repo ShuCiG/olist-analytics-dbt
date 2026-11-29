@@ -1161,7 +1161,10 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run python .github/scripts/slo_report.py --out _site/slo | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          # --previous: the data.json of the last deploy, still live on Pages (deploy-docs runs after this job)
+          prev=https://shucig.github.io/olist-analytics-dbt/slo/data.json
+          uv run python .github/scripts/slo_report.py --out _site/slo --previous "$prev" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: SLO report stub
         if: steps.slo.outcome == 'failure'
