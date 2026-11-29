@@ -114,6 +114,7 @@ unit_tests:
           select
             'i0' as order_item_sk,
             cast('2026-01-15 00:00:00' as timestamp) as _loaded_at
+          from (select 1 as one) as one_row  -- BigQuery: no WHERE without FROM
           where 1 = 0
       - input: ref('stg_olist__order_items')
         rows:
