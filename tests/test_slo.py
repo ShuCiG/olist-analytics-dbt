@@ -153,6 +153,48 @@ def test_page_shows_every_slo_the_caveat_and_stays_escaped() -> None:
     assert "2026-11-10 06:00 UTC" in page
 
 
+def flagged(**states: str) -> list[dict]:
+    return [{"key": k, "state": v} for k, v in states.items()]
+
+
+def previous(**states: str) -> dict:
+    return {"slos": flagged(**states)}
+
+
+def test_same_flagged_state_sends_no_second_email() -> None:
+    now = flagged(deploy_availability="exhausted", quality="burning")
+    assert slo.new_or_worse(now, previous(deploy_availability="exhausted", quality="burning")) == []
+
+
+def test_new_or_worse_state_is_sent() -> None:
+    now = flagged(a="burning", b="exhausted", c="exhausted", d="burning")
+    before = previous(a="ok", b="burning", c="no data", d="exhausted")  # d got better: quiet
+    assert [s["key"] for s in slo.new_or_worse(now, before)] == ["a", "b", "c"]
+
+
+def test_slo_missing_from_the_previous_report_counts_as_new() -> None:
+    assert [s["key"] for s in slo.new_or_worse(flagged(x="burning"), previous(other="ok"))] == ["x"]
+
+
+@pytest.mark.parametrize("before", [None, {}, {"slos": None}, {"slos": [{"key": "x"}]}, "text"])
+def test_missing_or_unreadable_previous_report_sends_as_before(before: object) -> None:
+    now = flagged(x="burning")
+    assert slo.new_or_worse(now, before) == now  # type: ignore[arg-type]
+
+
+def test_report_script_reads_previous_from_a_file_and_survives_a_missing_one(tmp_path: Path) -> None:
+    good = tmp_path / "data.json"
+    good.write_text(json.dumps(make_report()), encoding="utf-8")
+    assert REPORT.load_previous(str(good)) == json.loads(good.read_text(encoding="utf-8"))
+    assert REPORT.load_previous(str(tmp_path / "none.json")) is None
+    bad = tmp_path / "bad.json"
+    bad.write_text("<html>", encoding="utf-8")
+    assert REPORT.load_previous(str(bad)) is None
+    assert REPORT.load_previous(None) is None
+    report = make_report()
+    assert slo.new_or_worse(report["alerts"], report) == []  # second deploy, same state
+
+
 def test_notify_slo_sends_only_when_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.syspath_prepend(str(ROOT / ".github" / "scripts"))  # its `from notify_failure import`
     module = load_module(ROOT / ".github" / "scripts" / "notify_slo.py", "notify_slo")
@@ -204,6 +246,7 @@ def test_prod_deploy_builds_the_model_every_time_and_mails_through_its_own_job()
     assert "fct_slo_daily" in steps["dbt build (job costs, target prod)"]["run"]
     assert "fct_slo_daily" in steps["dbt build (target prod)"]["run"].split("args=(", 1)[1].split(")", 1)[0]
     assert steps["SLO report"]["continue-on-error"] is True
+    assert "--previous" in steps["SLO report"]["run"]
     assert deploy["outputs"]["slo_alerts"] == "${{ steps.slo.outputs.alerts }}"
     assert "SMTP_CONN" not in json.dumps(deploy)
     assert notify["needs"] == "deploy-prod" and "id-token" not in notify["permissions"]

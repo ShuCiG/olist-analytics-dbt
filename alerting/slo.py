@@ -106,6 +106,24 @@ def alerts(statuses: list[Status]) -> list[Status]:
     return [s for s in statuses if s.state in ("burning", "exhausted")]
 
 
+SEVERITY = {"burning": 1, "exhausted": 2}  # any other state (ok, no data) is 0
+
+
+def new_or_worse(flagged: list[dict[str, Any]], previous: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The flagged SLOs (Status dicts) whose state is new or worse than in `previous`.
+
+    `previous` is the last published data.json. An SLO that was already `burning` and
+    still is, or that went from `exhausted` to `burning`, stays quiet: the page shows it,
+    the email came when it started. A missing or unreadable `previous` (None, no `slos`
+    list) mails every flagged SLO, as before the comparison existed.
+    """
+    try:
+        before: dict[str, str] = {s["key"]: s["state"] for s in previous["slos"]}  # type: ignore[index]
+    except (TypeError, KeyError):
+        return flagged
+    return [s for s in flagged if SEVERITY.get(s["state"], 0) > SEVERITY.get(before.get(s["key"], ""), 0)]
+
+
 def percent(share: float | None, digits: int = 1) -> str:
     return "n/a" if share is None else f"{share * 100:.{digits}f}%"
 
