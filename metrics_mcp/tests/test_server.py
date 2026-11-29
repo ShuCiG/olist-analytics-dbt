@@ -105,12 +105,12 @@ def test_query_returns_metricflow_rows(session: tuple[set[str], dict[str, Any], 
     with duckdb.connect(database, read_only=True) as connection:
         (orders,) = connection.execute("select count(*) from marts.fct_orders").fetchone() or (None,)
     assert payload(results[3])["rows"] == [{"orders": orders}]
-    assert payload(results[3])["columns"] == [{"name": "orders", "role": "metric"}]
+    assert payload(results[3])["columns"] == [{"name": "orders", "role": "metric", "key_format": None}]
     filtered = payload(results[4])
     assert [row["customer__state"] for row in filtered["rows"]] == ["SP", "RJ"]
     assert filtered["truncated"] is False
     assert "fct_orders" in filtered["sql"]
-    assert filtered["columns"] == [{"name": "customer__state", "role": "dimension"}, {"name": "revenue", "role": "metric"}]
+    assert filtered["columns"] == [{"name": "customer__state", "role": "dimension", "key_format": None}, {"name": "revenue", "role": "metric", "key_format": None}]
 
 
 def test_limit_reports_truncation(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:

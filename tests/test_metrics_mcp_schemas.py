@@ -91,3 +91,14 @@ def test_checks_raise_typed_refusals() -> None:
     with pytest.raises(query.Refused) as limit:
         query.check_limit(0)
     assert limit.value.code == "invalid_argument"
+
+
+def test_key_format_for_boolean_and_numeric_members() -> None:
+    boolean = schemas.query_answer(["m"], ["order__late"], [{"order__late": False, "m": 1.0}, {"order__late": True, "m": 2.0}], False, None)
+    assert [c.key_format for c in boolean.columns] == [schemas.BOOLEAN_KEY, None]
+    number = schemas.query_answer(["m"], ["cohort__months"], [{"cohort__months": 1, "m": 0.1}], False, None)
+    assert number.columns[0].key_format == schemas.NUMBER_KEY
+    text = schemas.query_answer(["m"], ["customer__state"], [{"customer__state": "SP", "m": 0.1}], False, None)
+    assert text.columns[0].key_format is None
+    assert schemas.key_format(["true", "false"]) == schemas.BOOLEAN_KEY
+    assert schemas.key_format([None]) is None

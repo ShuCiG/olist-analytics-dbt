@@ -45,6 +45,7 @@ End with exactly one line of JSON and nothing after it:
 - one number: {"answer": 123.45}
 - one name or period, the key as the tool returned it: {"answer": "SP"}
 - a value per key, keys as the tool returned them: {"answer": {"SP": 1.5, "RJ": 2.5}}
+  (a true / false or numeric member stays as is: {"true": 1.5, "false": 2.5}, {"1": 0.1}; follow a column's key_format)
 - refusal: {"refused": true, "reason": "..."}
 """
 
