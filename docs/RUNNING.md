@@ -257,7 +257,7 @@ uv run python -m metrics_mcp.eval.evaluate --model haiku --out metrics_mcp/eval/
 uv run python -m metrics_mcp.eval.evaluate --model haiku --out /tmp/one.json --only revenue_sp_2018
 ```
 
-The evaluation sends each question in [`metrics_mcp/eval/questions.yml`](../metrics_mcp/eval/questions.yml) to a fresh headless Claude Code limited to these tools. It uses the subscription limit, about 13,000 tokens and 30 s a question, so it runs by hand and not in CI.
+The evaluation sends each question in [`metrics_mcp/eval/questions.yml`](../metrics_mcp/eval/questions.yml) to a fresh headless Claude Code limited to these tools. It uses the subscription limit, about 13,000 tokens and 30 s a question, so it runs by hand and not in CI. The summary also reports `schema_valid` of `tool_replies` (every tool answer checked against `metrics_mcp/schemas.py`).
 
 ## Why a metric moved
 

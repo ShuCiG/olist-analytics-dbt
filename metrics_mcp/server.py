@@ -16,7 +16,7 @@ import functools
 import json
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -26,7 +26,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from alerting import metric_drivers
-from metrics_mcp import query
+from metrics_mcp import query, schemas
 
 if TYPE_CHECKING:
     from metricflow.engine.metricflow_engine import MetricFlowEngine
@@ -61,18 +61,42 @@ def _engine() -> "MetricFlowEngine":
         return configuration.mf
 
 
-@contextlib.contextmanager
-def _guarded() -> Iterator[None]:
-    """Stdout stays with the protocol; a failure reaches the agent as text it can act on.
+def _refusal(error: Exception) -> schemas.Refusal | None:
+    """A request turned down for a reason the agent can act on, as a typed answer; None for a real failure."""
+    code: schemas.RefusalCode
+    if isinstance(error, query.Refused):
+        code = error.code
+    elif isinstance(error, metric_drivers.NotDecomposable):
+        code = "not_splittable"
+    elif type(error).__name__ == "InvalidQueryException":  # MetricFlow is imported lazily (about 10 s)
+        code = "invalid_query"
+    elif isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError):
+        code = "invalid_argument"
+    else:
+        return None
+    return schemas.Refusal(code=code, reason=str(error)[:MAX_ERROR_CHARS])
+
+
+def _answering[**P, R](tool: Callable[P, R]) -> Callable[P, R]:
+    """Stdout stays with the protocol; a refusal is returned as a `Refusal`, a failure raised as a ToolError.
 
     The SDK hides the text of any exception other than ToolError, and "unknown metric, these
-    exist" is what lets an agent correct itself or refuse.
+    exist" is what lets an agent correct itself or refuse. The tool's return annotation is
+    `Answer | Refusal`: the SDK validates what comes back against it (#364).
     """
-    with contextlib.redirect_stdout(sys.stderr):
-        try:
-            yield
-        except Exception as error:
-            raise ToolError(str(error)[:MAX_ERROR_CHARS]) from error
+
+    @functools.wraps(tool)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        with contextlib.redirect_stdout(sys.stderr):
+            try:
+                return tool(*args, **kwargs)
+            except Exception as error:
+                refusal = _refusal(error)
+                if refusal is not None:
+                    return refusal  # type: ignore[return-value]
+                raise ToolError(str(error)[:MAX_ERROR_CHARS]) from error
+
+    return run
 
 
 def _dimensions(metrics: list[str]) -> list[Any]:
@@ -89,38 +113,46 @@ def _known_metrics() -> set[str]:
 
 
 @server.tool(annotations=_READ_ONLY)
-def list_metrics() -> list[dict[str, str | None]]:
+@_answering
+def list_metrics() -> schemas.MetricList | schemas.Refusal:
     """All governed metrics: name, type and business definition. Start here."""
-    with _guarded():
-        return [
-            {"name": m.name, "type": m.type.value, "description": m.description}
+    return schemas.MetricList(
+        metrics=[
+            schemas.MetricInfo(name=m.name, type=m.type.value, description=m.description)
             for m in _engine().list_metrics(include_dimensions=False)
         ]
+    )
 
 
 @server.tool(annotations=_READ_ONLY)
-def list_dimensions(metrics: list[str]) -> list[dict[str, str | None]]:
+@_answering
+def list_dimensions(metrics: list[str]) -> schemas.DimensionList | schemas.Refusal:
     """Dimensions you can group or filter these metrics by; with several metrics, only the shared ones.
 
     Group time dimensions at any coarser grain with a suffix: metric_time__month, __quarter, __year.
     """
-    with _guarded():
-        query.check_metrics(metrics, _known_metrics())
-        return [{"name": d.dunder_name, "type": d.type.value, "description": d.description} for d in _dimensions(metrics)]
+    query.check_metrics(metrics, _known_metrics())
+    return schemas.DimensionList(
+        dimensions=[
+            schemas.DimensionInfo(name=d.dunder_name, type=d.type.value, description=d.description) for d in _dimensions(metrics)
+        ]
+    )
 
 
 @server.tool(annotations=_READ_ONLY)
-def dimension_values(metric: str, dimension: str) -> list[object]:
+@_answering
+def dimension_values(metric: str, dimension: str) -> schemas.DimensionValues | schemas.Refusal:
     """Distinct values of a categorical dimension, for exact filter values (e.g. customer__state = 'SP')."""
-    with _guarded():
-        query.check_metrics([metric], _known_metrics())
-        dimensions = _dimensions([metric])
-        if dimension not in {d.dunder_name for d in dimensions if d.type.value == "categorical"}:
-            raise ValueError(f"{dimension!r} is not a categorical dimension of {metric!r}")
-        return list(_engine().get_dimension_values(metric_names=[metric], get_group_by_values=dimension))
+    query.check_metrics([metric], _known_metrics())
+    dimensions = _dimensions([metric])
+    if dimension not in {d.dunder_name for d in dimensions if d.type.value == "categorical"}:
+        raise query.Refused("unknown_dimension", f"{dimension!r} is not a categorical dimension of {metric!r}")
+    values = _engine().get_dimension_values(metric_names=[metric], get_group_by_values=dimension)
+    return schemas.DimensionValues(dimension=dimension, values=[query.json_value(v) for v in values])  # type: ignore[misc]
 
 
 @server.tool(annotations=_READ_ONLY)
+@_answering
 def query_metrics(
     metrics: list[str],
     group_by: list[str] | None = None,
@@ -130,7 +162,7 @@ def query_metrics(
     order_by: Annotated[list[str] | None, Field(description="Queried metric or group by; prefix '-' for descending")] = None,
     limit: Annotated[int, Field(description=f"Rows to return, up to {query.MAX_ROWS}")] = 100,
     include_sql: bool = False,
-) -> dict[str, Any]:
+) -> schemas.QueryAnswer | schemas.Refusal:
     """Values of metrics, optionally by dimensions, for a period, with filters. MetricFlow writes the SQL.
 
     Without group_by the result is one row over all the data. Use start_date and end_date for the
@@ -140,44 +172,44 @@ def query_metrics(
 
     group_by = group_by or []
     order_by = order_by or []
-    with _guarded():
-        query.check_metrics(metrics, _known_metrics())
-        query.check_group_by(group_by)
-        query.check_order_by(order_by, metrics, group_by)
-        query.check_limit(limit)
-        where: list[str] = []
-        if filters:
-            dimensions = _dimensions(metrics)
-            names = {d.dunder_name for d in dimensions}
-            where = [query.where_constraint(f, names, _time_grains(dimensions)) for f in filters]
-        result = _engine().query(
-            MetricFlowQueryRequest.create(
-                metric_names=metrics,
-                group_by_names=group_by or None,
-                time_constraint_start=datetime.datetime.combine(start_date, datetime.time.min) if start_date else None,
-                time_constraint_end=datetime.datetime.combine(end_date, datetime.time.min) if end_date else None,
-                where_constraints=where or None,
-                order_by_names=order_by or None,
-                limit=limit + 1,  # one more than asked: tells whether rows were cut
-            )
+    query.check_metrics(metrics, _known_metrics())
+    query.check_group_by(group_by)
+    query.check_order_by(order_by, metrics, group_by)
+    query.check_limit(limit)
+    where: list[str] = []
+    if filters:
+        dimensions = _dimensions(metrics)
+        names = {d.dunder_name for d in dimensions}
+        where = [query.where_constraint(f, names, _time_grains(dimensions)) for f in filters]
+    result = _engine().query(
+        MetricFlowQueryRequest.create(
+            metric_names=metrics,
+            group_by_names=group_by or None,
+            time_constraint_start=datetime.datetime.combine(start_date, datetime.time.min) if start_date else None,
+            time_constraint_end=datetime.datetime.combine(end_date, datetime.time.min) if end_date else None,
+            where_constraints=where or None,
+            order_by_names=order_by or None,
+            limit=limit + 1,  # one more than asked: tells whether rows were cut
         )
+    )
     table = result.result_df
     if table is None:
-        raise ValueError("MetricFlow returned no result table")
+        raise RuntimeError("MetricFlow returned no result table")
     rows = list(table.rows)
-    answer: dict[str, Any] = {
-        "rows": [
+    return schemas.query_answer(
+        metrics,
+        group_by,
+        [
             {column: query.json_value(value) for column, value in zip(table.column_names, row, strict=True)}
             for row in rows[:limit]
         ],
-        "truncated": len(rows) > limit,
-    }
-    if include_sql:
-        answer["sql"] = result.sql
-    return answer
+        truncated=len(rows) > limit,
+        sql=result.sql if include_sql else None,
+    )
 
 
 @server.tool(annotations=_READ_ONLY)
+@_answering
 def explain_change(
     metric: str,
     before_start: Annotated[datetime.date, Field(description="First day of the earlier period, inclusive")],
@@ -194,7 +226,7 @@ def explain_change(
         ),
     ] = None,
     top: Annotated[int, Field(description="Members to list per dimension; the rest are summed as 'other'")] = metric_drivers.TOP_MEMBERS,
-) -> dict[str, Any]:
+) -> schemas.Explanation | schemas.Refusal:
     """Why a metric changed between two periods: the change split by dimension members, largest first.
 
     Per dimension the rows (top members plus 'other') add up to the total change. For a ratio
@@ -204,35 +236,34 @@ def explain_change(
     those rows come from `item_revenue`, which has the same total (`via` names it).
     """
     top_limit = 10
-    with _guarded():
-        query.check_metrics([metric], _known_metrics())
-        for name in dimensions or []:
-            query.check_not_person(name)
-        for first, last in ((before_start, before_end), (after_start, after_end)):
-            if first > last:
-                raise ValueError(f"Period {first} to {last} ends before it starts")
-        if not 1 <= top <= top_limit:
-            raise ValueError(f"top must be between 1 and {top_limit}")
-        manifest = json.loads((TRANSFORM / "target" / "semantic_manifest.json").read_text(encoding="utf-8"))
-        specs = metric_drivers.specs_from_manifest(manifest)
-        spec = metric_drivers.spec_for(specs, metric)  # refuses what cannot be split, with the reason
-        group_bys = metric_drivers.metricflow_group_bys(_engine())
-        available = metric_drivers.reachable(spec, group_bys)
-        chosen = dimensions or [d for d in metric_drivers.EMAIL_DIMENSIONS if d in available]
-        unknown = [d for d in chosen if d not in available]
-        if unknown or not chosen:
-            raise ValueError(f"Unknown or non-categorical dimension(s) {unknown}. Available: {', '.join(sorted(available))}")
-        explanation = metric_drivers.explain(
-            metric_drivers.metricflow_runner(_engine()),
-            specs,
-            metric,
-            metric_drivers.Period(before_start, before_end),
-            metric_drivers.Period(after_start, after_end),
-            chosen,
-            top,
-            group_bys,
-        )
-        return metric_drivers.to_dict(explanation)
+    query.check_metrics([metric], _known_metrics())
+    for name in dimensions or []:
+        query.check_not_person(name)
+    for first, last in ((before_start, before_end), (after_start, after_end)):
+        if first > last:
+            raise query.Refused("invalid_argument", f"Period {first} to {last} ends before it starts")
+    if not 1 <= top <= top_limit:
+        raise query.Refused("invalid_argument", f"top must be between 1 and {top_limit}")
+    manifest = json.loads((TRANSFORM / "target" / "semantic_manifest.json").read_text(encoding="utf-8"))
+    specs = metric_drivers.specs_from_manifest(manifest)
+    spec = metric_drivers.spec_for(specs, metric)  # refuses what cannot be split, with the reason
+    group_bys = metric_drivers.metricflow_group_bys(_engine())
+    available = metric_drivers.reachable(spec, group_bys)
+    chosen = dimensions or [d for d in metric_drivers.EMAIL_DIMENSIONS if d in available]
+    unknown = [d for d in chosen if d not in available]
+    if unknown or not chosen:
+        raise query.Refused("unknown_dimension", f"Unknown or non-categorical dimension(s) {unknown}. Available: {', '.join(sorted(available))}")
+    explanation = metric_drivers.explain(
+        metric_drivers.metricflow_runner(_engine()),
+        specs,
+        metric,
+        metric_drivers.Period(before_start, before_end),
+        metric_drivers.Period(after_start, after_end),
+        chosen,
+        top,
+        group_bys,
+    )
+    return schemas.explanation(metric_drivers.to_dict(explanation))
 
 
 if __name__ == "__main__":
