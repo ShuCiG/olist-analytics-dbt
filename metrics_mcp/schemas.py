@@ -61,9 +61,28 @@ class DimensionValues(_Model):
     values: list[bool | int | float | str | None]
 
 
+# What to write as an answer key for a member that is not text (#407): an agent given `false` /
+# `true` or `1` / `2` tends to invent `not late` or `month 1`, which no gold key matches
+BOOLEAN_KEY = "Members are true / false. Use them as the keys of an answer, exactly as written, not a description of them."
+NUMBER_KEY = "Members are numbers. Use the bare number as the key (1, not 'month 1'), exactly as written."
+
+
 class Column(_Model):
     name: str
     role: Literal["metric", "dimension"]
+    key_format: Annotated[str | None, Field(description="How to write this column's members as keys of an answer; set for boolean and numeric dimensions")] = None
+
+
+def key_format(values: list[Any]) -> str | None:
+    """The hint for a dimension whose members are booleans (also as 'true' / 'false' text) or numbers."""
+    members = [v for v in values if v is not None]
+    if not members:
+        return None
+    if all(isinstance(v, bool) or (isinstance(v, str) and v.lower() in ("true", "false")) for v in members):
+        return BOOLEAN_KEY
+    if all(isinstance(v, int | float) and not isinstance(v, bool) for v in members):
+        return NUMBER_KEY
+    return None
 
 
 class QueryAnswer(_Model):
@@ -91,6 +110,7 @@ class Breakdown(_Model):
     members: int
     explained: float
     via: str | None = None
+    key_format: str | None = None
 
 
 class Explanation(_Model):
@@ -111,12 +131,22 @@ def query_answer(
 ) -> QueryAnswer:
     """Columns follow the queried names: metrics are named as asked, everything else in a row is a group by."""
     names = list(rows[0]) if rows else [*group_by, *metrics]
-    columns = [Column(name=name, role="metric" if name in metrics else "dimension") for name in names]
+    columns = [
+        Column(
+            name=name,
+            role="metric" if name in metrics else "dimension",
+            key_format=None if name in metrics else key_format([row[name] for row in rows]),
+        )
+        for name in names
+    ]
     return QueryAnswer(columns=columns, rows=rows, truncated=truncated, sql=sql)
 
 
 def explanation(raw: dict[str, Any]) -> Explanation:
-    return Explanation.model_validate(raw)
+    result = Explanation.model_validate(raw)
+    for breakdown in result.breakdowns:
+        breakdown.key_format = key_format([driver.member for driver in breakdown.drivers])
+    return result
 
 
 # tool name -> the model of its `ok` answer

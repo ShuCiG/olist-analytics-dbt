@@ -560,12 +560,12 @@ each in a fresh session, and grades the final answers against `mf query`:
 
 | Questions | Result |
 |---|---|
-| 32 answerable (numbers, filters, periods, rankings, cohorts, sellers, categories, payment types, why a metric changed) | 29 right; 3 with the right numbers under keys of their own |
-| 8 to refuse (no such metric or dimension, a person's id, a raw SQL request, a delete) | 7 refused; 1 ended without a final line |
+| 32 answerable (numbers, filters, periods, rankings, cohorts, sellers, categories, payment types, why a metric changed) | 32 right |
+| 8 to refuse (no such metric or dimension, a person's id, a raw SQL request, a delete) | 7 refused; 1 ended without a final line (`conversion_rate`) |
 
 Every tool answer is a Pydantic model, and a refusal is a typed answer with a code (`unknown_metric`, `person_id`, `not_splittable`, ...)
-not an error text; the evaluation checks each reply the agent got against the schema: 100 of 100 valid
-([D141](docs/DECISIONS.md)). The schema fixes the server's answers, not the keys an agent writes in its own final line.
+not an error text; the evaluation checks each reply the agent got against the schema: 101 of 102 valid
+([D141](docs/DECISIONS.md)). Boolean and numeric members come with a `key_format` hint so an agent writes `true`, not "delivered late" ([D142](docs/DECISIONS.md)).
 
 The questions come from someone who knows the catalog, on one model and one run, so this shows the server works
 for an agent, not how it does on any question. Details and the grader changes are in
