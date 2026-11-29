@@ -14,6 +14,8 @@ import duckdb
 import pytest
 from mcp import Client, StdioServerParameters
 
+from metrics_mcp import schemas
+
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = {"list_metrics", "list_dimensions", "dimension_values", "query_metrics", "explain_change"}
 
@@ -38,7 +40,9 @@ def call_all(calls: list[tuple[str, dict[str, Any]]]) -> tuple[set[str], dict[st
 
 def payload(result: Any) -> Any:
     assert not result.is_error, result.content
-    return result.structured_content or json.loads(result.content[0].text)
+    # An answer or a Refusal is a union, so the SDK wraps the structured form in {"result": ...};
+    # the text the agent reads is the bare object
+    return json.loads(result.content[0].text)
 
 
 CHANGE = {"before_start": "2017-10-01", "before_end": "2017-10-31", "after_start": "2017-11-01", "after_end": "2017-11-30"}
@@ -90,9 +94,9 @@ def test_only_the_five_tools_and_no_sql_argument(session: tuple[set[str], dict[s
 
 def test_catalog(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
     metrics, dimensions, values, *_ = session[2]
-    assert "revenue" in {m["name"] for m in payload(metrics)["result"]}
-    assert "customer__state" in {d["name"] for d in payload(dimensions)["result"]}
-    assert "SP" in payload(values)["result"]
+    assert "revenue" in {m["name"] for m in payload(metrics)["metrics"]}
+    assert "customer__state" in {d["name"] for d in payload(dimensions)["dimensions"]}
+    assert "SP" in payload(values)["values"]
 
 
 def test_query_returns_metricflow_rows(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
@@ -101,10 +105,12 @@ def test_query_returns_metricflow_rows(session: tuple[set[str], dict[str, Any], 
     with duckdb.connect(database, read_only=True) as connection:
         (orders,) = connection.execute("select count(*) from marts.fct_orders").fetchone() or (None,)
     assert payload(results[3])["rows"] == [{"orders": orders}]
+    assert payload(results[3])["columns"] == [{"name": "orders", "role": "metric"}]
     filtered = payload(results[4])
     assert [row["customer__state"] for row in filtered["rows"]] == ["SP", "RJ"]
     assert filtered["truncated"] is False
     assert "fct_orders" in filtered["sql"]
+    assert filtered["columns"] == [{"name": "customer__state", "role": "dimension"}, {"name": "revenue", "role": "metric"}]
 
 
 def test_limit_reports_truncation(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
@@ -113,22 +119,28 @@ def test_limit_reports_truncation(session: tuple[set[str], dict[str, Any], list[
     assert limited["truncated"] is True
 
 
+def refusal(result: Any, code: str, message: str) -> None:
+    """A typed answer, not a protocol error: the agent reads `code` and `reason`."""
+    answer = payload(result)
+    assert answer["status"] == "refused"
+    assert answer["code"] == code
+    assert message in answer["reason"]
+
+
 @pytest.mark.parametrize(
-    ("index", "message"),
-    [(6, "Unknown metric"), (7, "seller__state"), (8, "Unknown dimension")],
+    ("index", "code", "message"),
+    [(6, "unknown_metric", "Unknown metric"), (7, "invalid_query", "seller__state"), (8, "unknown_dimension", "Unknown dimension")],
 )
-def test_bad_requests_come_back_as_tool_errors(
-    session: tuple[set[str], dict[str, Any], list[Any]], index: int, message: str
+def test_bad_requests_come_back_as_typed_refusals(
+    session: tuple[set[str], dict[str, Any], list[Any]], index: int, code: str, message: str
 ) -> None:
-    result = session[2][index]
-    assert result.is_error
-    assert message in result.content[0].text
+    refusal(session[2][index], code, message)
 
 
 def test_sql_argument_does_not_reach_the_warehouse(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
     # Unknown arguments are ignored or refused, never used: the result is the plain metric
     result = session[2][9]
-    assert result.is_error or "sql" not in payload(result)
+    assert result.is_error or payload(result)["sql"] is None
 
 
 def test_explain_change_adds_up_to_the_total(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
@@ -145,13 +157,22 @@ def test_explain_change_adds_up_to_the_total(session: tuple[set[str], dict[str, 
     assert sum(row["mix"] + row["rate"] for row in by_state["drivers"]) + by_state["other"]["delta"] == pytest.approx(rate["delta"])
 
 
-@pytest.mark.parametrize(("index", "message"), [(12, "cannot be split"), (13, "product__category_name"), (14, "is a person id")])
+@pytest.mark.parametrize(
+    ("index", "code", "message"),
+    [(12, "not_splittable", "cannot be split"), (13, "unknown_dimension", "product__category_name"), (14, "person_id", "is a person id")],
+)
 def test_explain_change_refuses_what_it_cannot_split(
-    session: tuple[set[str], dict[str, Any], list[Any]], index: int, message: str
+    session: tuple[set[str], dict[str, Any], list[Any]], index: int, code: str, message: str
 ) -> None:
-    result = session[2][index]
-    assert result.is_error
-    assert message in result.content[0].text
+    refusal(session[2][index], code, message)
+
+
+def test_every_reply_passes_its_schema(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
+    """The same check the evaluation runs on what an agent was sent (#364)."""
+    for (tool, _), result in zip(CALLS, session[2], strict=True):
+        if result.is_error:  # the unknown `sql` argument is refused by the SDK before the tool runs
+            continue
+        assert schemas.validate_reply(tool, payload(result)) is None, (tool, payload(result))
 
 
 def test_explain_change_splits_revenue_by_order_lines_and_payments(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:

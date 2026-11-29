@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from metrics_mcp import schemas
 from metrics_mcp.eval.scoring import difference, grade, parse_final_line
 
 REPO = Path(__file__).resolve().parents[2]
@@ -36,6 +37,7 @@ answer from memory or estimate. Simple arithmetic on returned numbers is fine.
 
 If no metric or dimension answers the question, or the request is something the tools can't do,
 refuse: don't substitute a similar metric.
+A tool reply with "status": "refused" means the request cannot be served as asked: say so, don't work around it.
 
 Copy numbers exactly as the tools return them, without rounding; rates stay fractions (0.08, not 8).
 
@@ -78,6 +80,26 @@ def gold_rows(gold: dict[str, Any], folder: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(file))
 
 
+def check_reply(tool: str, block: dict[str, Any]) -> dict[str, Any]:
+    """What the server sent for one call, checked against the tool's schema (#364).
+
+    A protocol error (`is_error`: a failure, not a refusal) has no schema and counts as invalid.
+    """
+    content = block.get("content")
+    text = "".join(part.get("text", "") for part in content) if isinstance(content, list) else str(content or "")
+    if block.get("is_error"):
+        return {"tool": tool, "valid": False, "refused": False, "problem": f"tool error: {text[:200]}"}
+    try:
+        reply = json.loads(text)
+    except json.JSONDecodeError:
+        return {"tool": tool, "valid": False, "refused": False, "problem": f"not JSON: {text[:200]}"}
+    if isinstance(reply, dict) and set(reply) == {"result"}:  # a union return: the SDK wraps it, Claude Code passes that on
+        reply = reply["result"]
+    problem = schemas.validate_reply(tool, reply)
+    refused = isinstance(reply, dict) and reply.get("status") == "refused"
+    return {"tool": tool, "valid": problem is None, "refused": refused, "problem": problem, "text": text[:2000]}
+
+
 def ask(question: str, model: str, folder: Path) -> dict[str, Any]:
     """One question in a fresh session, from an empty folder, with no settings or hooks of the user."""
     config = {
@@ -116,23 +138,31 @@ def ask(question: str, model: str, folder: Path) -> dict[str, Any]:
     env = {**os.environ, "ENABLE_TOOL_SEARCH": "false"}  # no search step before the server's tools
     done = subprocess.run(command, cwd=folder, env=env, capture_output=True, encoding="utf-8", timeout=TIMEOUT_SECONDS)
     calls: list[dict[str, Any]] = []
+    replies: list[dict[str, Any]] = []
     result: dict[str, Any] = {}
+    tool_of: dict[str, str] = {}  # tool_use id -> tool name
     for line in done.stdout.splitlines():
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
         if event.get("type") == "assistant":
-            calls += [
-                {"tool": block["name"].rsplit("__", 1)[-1], "input": block["input"]}
+            for block in event["message"]["content"]:
+                if block.get("type") == "tool_use" and block["name"].startswith(f"mcp__{SERVER_NAME}__"):
+                    tool_of[block["id"]] = block["name"].rsplit("__", 1)[-1]
+                    calls.append({"tool": tool_of[block["id"]], "input": block["input"]})
+        if event.get("type") == "user" and isinstance(event["message"]["content"], list):
+            replies += [
+                check_reply(tool_of[block["tool_use_id"]], block)
                 for block in event["message"]["content"]
-                if block.get("type") == "tool_use" and block["name"].startswith(f"mcp__{SERVER_NAME}__")
+                if block.get("type") == "tool_result" and block.get("tool_use_id") in tool_of
             ]
         if event.get("type") == "result":
             result = event
     return {
         "final_text": result.get("result", ""),
         "calls": calls,
+        "replies": replies,
         "seconds": round(time.monotonic() - started, 1),
         "usage": result.get("usage", {}),
         "exit_code": done.returncode,
@@ -185,6 +215,9 @@ def main() -> None:
         "questions": len(outcomes),
         "correct": sum(o["correct"] for o in outcomes),
         "refusals_expected": sum(1 for q in questions if q.get("refuse")),
+        "tool_replies": sum(len(o["replies"]) for o in outcomes),
+        "schema_valid": sum(r["valid"] for o in outcomes for r in o["replies"]),
+        "typed_refusals": sum(r["refused"] for o in outcomes for r in o["replies"]),
         "uncached_tokens": tokens,
         "cache_read_tokens": sum(o["usage"].get("cache_read_input_tokens", 0) for o in outcomes),
         "cache_creation_tokens": sum(o["usage"].get("cache_creation_input_tokens", 0) for o in outcomes),

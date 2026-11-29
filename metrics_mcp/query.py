@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from metrics_mcp.schemas import RefusalCode
+
 Value = bool | int | float | str
 MAX_ROWS = 1000
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -21,6 +23,14 @@ _LIST_OPERATORS = {"in", "not in"}
 # as a group by, and a group by `customer` would hand `customer_unique_id` values to the agent
 # (#281). tests/test_semantic_names.py keeps this in step with the semantic YAML.
 PERSON_ENTITIES = frozenset({"customer"})
+
+
+class Refused(ValueError):
+    """A request the server turns down; the tool returns it as a typed Refusal (#364)."""
+
+    def __init__(self, code: RefusalCode, reason: str) -> None:
+        super().__init__(reason)
+        self.code: RefusalCode = code
 
 
 class Filter(BaseModel):
@@ -39,7 +49,7 @@ def _literal(value: Value) -> str:
     if isinstance(value, int | float):
         return repr(value)
     if "{" in value or "}" in value:  # the where string goes through Jinja
-        raise ValueError(f"Filter value {value!r}: braces are not allowed")
+        raise Refused("invalid_argument", f"Filter value {value!r}: braces are not allowed")
     return "'" + value.replace("'", "''") + "'"
 
 
@@ -50,9 +60,10 @@ def check_not_person(name: str) -> None:
     """
     entity = name.rsplit("__", 1)[-1]
     if entity in PERSON_ENTITIES:
-        raise ValueError(
+        raise Refused(
+            "person_id",
             f"{name!r} is a person id: the server never returns or filters by one. "
-            f"Group by the person's dimensions instead (e.g. {entity}__state), or count people with a metric."
+            f"Group by the person's dimensions instead (e.g. {entity}__state), or count people with a metric.",
         )
 
 
@@ -61,7 +72,7 @@ def where_constraint(condition: Filter, dimensions: Collection[str], time_grains
     name = condition.dimension
     check_not_person(name)
     if name not in dimensions:
-        raise ValueError(f"Unknown dimension {name!r} for these metrics. Available: {', '.join(sorted(dimensions))}")
+        raise Refused("unknown_dimension", f"Unknown dimension {name!r} for these metrics. Available: {', '.join(sorted(dimensions))}")
     if name in time_grains:
         column = f"{{{{ TimeDimension('{name}', '{time_grains[name]}') }}}}"
     else:
@@ -69,26 +80,26 @@ def where_constraint(condition: Filter, dimensions: Collection[str], time_grains
 
     if condition.operator in _LIST_OPERATORS:
         if not isinstance(condition.value, list) or not condition.value:
-            raise ValueError(f"Operator {condition.operator!r} takes a non-empty list of values")
+            raise Refused("invalid_argument", f"Operator {condition.operator!r} takes a non-empty list of values")
         return f"{column} {condition.operator} ({', '.join(_literal(v) for v in condition.value)})"
     if isinstance(condition.value, list):
-        raise ValueError(f"Operator {condition.operator!r} takes one value")
+        raise Refused("invalid_argument", f"Operator {condition.operator!r} takes one value")
     return f"{column} {condition.operator} {_literal(condition.value)}"
 
 
 def check_metrics(requested: list[str], known: Collection[str]) -> None:
     if not requested:
-        raise ValueError("Name at least one metric.")
+        raise Refused("invalid_argument", "Name at least one metric.")
     unknown = [name for name in requested if name not in known]
     if unknown:
-        raise ValueError(f"Unknown metric(s) {unknown}. Available: {', '.join(sorted(known))}")
+        raise Refused("unknown_metric", f"Unknown metric(s) {unknown}. Available: {', '.join(sorted(known))}")
 
 
 def check_group_by(names: list[str]) -> None:
     """MetricFlow resolves the names and reports unknown ones; this keeps anything else and person ids out."""
     for name in names:
         if not _NAME.match(name):
-            raise ValueError(f"Invalid group by name {name!r}")
+            raise Refused("invalid_argument", f"Invalid group by name {name!r}")
         check_not_person(name)
 
 
@@ -96,12 +107,12 @@ def check_order_by(names: list[str], metrics: list[str], group_by: list[str]) ->
     allowed = {*metrics, *group_by}
     for name in names:
         if name.removeprefix("-") not in allowed:
-            raise ValueError(f"Order by {name!r}: use a queried metric or group by, '-' for descending")
+            raise Refused("invalid_argument", f"Order by {name!r}: use a queried metric or group by, '-' for descending")
 
 
 def check_limit(limit: int) -> None:
     if not 1 <= limit <= MAX_ROWS:
-        raise ValueError(f"Limit must be between 1 and {MAX_ROWS}")
+        raise Refused("invalid_argument", f"Limit must be between 1 and {MAX_ROWS}")
 
 
 def json_value(value: object) -> object:
