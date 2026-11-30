@@ -371,7 +371,7 @@ jobs:
         run: gh pr comment "${{ github.event.pull_request.number }}" --body-file tsql_parity/report.md
 
   # Trino + Hive Metastore over Delta tables (#363, D136): Spark writes the tables, Trino reads them;
-  # the paid total equals the dump's, and the analyst role is denied the PII columns.
+  # the paid total equals the dump's, requests need a signed token, and the analyst role is denied, masked or filtered.
   trino-lakehouse:
     name: Trino lakehouse
     if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
@@ -409,8 +409,9 @@ jobs:
           restore-keys: spark-ivy-
 
       - name: Trino and Hive Metastore
-        # the folder is created here: Docker would create it owned by root, and Spark (this user) could not write
+        # credentials (JWT key, TLS certificate) are made fresh for this job; the folder is created here: Docker would create it owned by root, and Spark (this user) could not write
         run: |
+          uv run python -m trino_lakehouse.auth
           mkdir -p trino_lakehouse/warehouse && chmod 777 trino_lakehouse/warehouse
           docker compose -f trino_lakehouse/docker-compose.yml up -d --wait
 
