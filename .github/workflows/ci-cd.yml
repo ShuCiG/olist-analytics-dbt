@@ -433,9 +433,9 @@ jobs:
         shell: bash
     env:
       # Trace of this build (observability/, #362): the ingest writes its `load` span, the
-      # dbt results become the rest; trace.jsonl goes to the /status/ page
+      # dbt results become the rest; trace.jsonl (OLIST_TRACE_FILE, set below: the runner
+      # context is not available in job-level env) goes to the /status/ page
       OLIST_RUN_KEY: ci-${{ github.run_id }}
-      OLIST_TRACE_FILE: ${{ runner.temp }}/status-inputs/trace.jsonl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -450,6 +450,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/status-inputs"
           echo "OLIST_RUN_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          echo "OLIST_TRACE_FILE=$RUNNER_TEMP/status-inputs/trace.jsonl" >> "$GITHUB_ENV"
 
       - name: Cache Kaggle dataset
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

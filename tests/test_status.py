@@ -187,6 +187,9 @@ def test_page_without_spans_says_so() -> None:
 
 def test_ci_traces_the_build_into_the_status_inputs() -> None:
     job = WORKFLOW["jobs"]["dbt-build"]
-    assert job["env"]["OLIST_TRACE_FILE"].endswith("/status-inputs/trace.jsonl") and job["env"]["OLIST_RUN_KEY"]
+    assert job["env"]["OLIST_RUN_KEY"]
     commands = [s.get("run", "") for s in job["steps"]]
+    # `runner` is not a job-level env context (the workflow would be rejected): set per step
+    assert "runner" not in str(job["env"])
+    assert any("OLIST_TRACE_FILE=$RUNNER_TEMP/status-inputs/trace.jsonl" in c and "GITHUB_ENV" in c for c in commands)
     assert any("observability.cli dbt-trace" in c for c in commands)
