@@ -1,5 +1,6 @@
 # Trino + Hive Metastore over Delta tables (#363). Spark writes the tables into ./warehouse, Trino reads
 # them through the metastore, with column-level access rules (rules.json).
+#   uv run python -m trino_lakehouse.auth      (once: creates etc/secrets)
 #   docker compose -f trino_lakehouse/docker-compose.yml up -d --wait
 # Trino 470 on purpose: images from 480 on need a CPU with x86-64-v3 and die with a glibc error elsewhere.
 services:
@@ -18,13 +19,16 @@ services:
       start_period: 20s
   trino:
     image: trinodb/trino:470
+    env_file: etc/secrets/trino.env
     depends_on:
       metastore:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8090:8080"
+      - "127.0.0.1:8090:8443"
     volumes:
       - ./warehouse:/lake
+      - ./etc/config.properties:/etc/trino/config.properties:ro
+      - ./etc/secrets:/etc/trino/secrets:ro
       - ./etc/catalog:/etc/trino/catalog:ro
       - ./etc/access-control.properties:/etc/trino/access-control.properties:ro
       - ./etc/rules.json:/etc/trino/rules.json:ro

@@ -1,6 +1,7 @@
-"""Trino over the Delta tables (#363): the metric equals dbt's, and the analyst role cannot read PII columns.
+"""Trino over the Delta tables (#363, #379): metric parity, signed identities, column denial, masking, row filter.
 
 Needs the Compose stack and the loaded tables:
+    uv run python -m trino_lakehouse.auth
     docker compose -f trino_lakehouse/docker-compose.yml up -d --wait
     (load: see trino_lakehouse/README.md)
     uv run pytest trino_lakehouse
@@ -9,6 +10,7 @@ The dbt value comes from the built DuckDB marts (`OLIST_DBT_DUCKDB`, default dat
 when that file has no `marts.fct_orders`.
 """
 
+import hashlib
 import os
 from decimal import Decimal
 from pathlib import Path
@@ -16,13 +18,13 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from trino_lakehouse import client
+from trino_lakehouse import auth, client
 
 ROOT = Path(__file__).parent.parent
 DUCKDB = Path(os.environ.get("OLIST_DBT_DUCKDB", ROOT / "data" / "olist.duckdb"))
 
 PII = {
-    "customers": ["customer_id", "customer_unique_id", "customer_zip_code_prefix", "customer_city", "customer_state"],
+    "customers": ["customer_id", "customer_zip_code_prefix", "customer_city", "customer_state"],
     "orders": ["customer_id"],
 }
 
@@ -95,3 +97,55 @@ def test_analyst_still_reads_the_allowed_columns() -> None:
 def test_admin_reads_the_pii_columns() -> None:
     rows = client.execute("select count(distinct customer_unique_id) from delta.olist.customers", "admin")
     assert rows[0][0] > 90_000
+
+
+def test_request_without_a_token_is_rejected() -> None:
+    with pytest.raises(client.TrinoError, match="HTTP 401"):
+        client.execute("select 1", "admin", bearer="")
+
+
+def test_token_signed_with_another_key_is_rejected() -> None:
+    forged = auth.token("admin", key=b"not-the-trino-key-not-the-trino")
+    with pytest.raises(client.TrinoError, match="HTTP 401"):
+        client.execute("select 1", "admin", bearer=forged)
+
+
+def test_expired_token_is_rejected() -> None:
+    with pytest.raises(client.TrinoError, match="HTTP 401"):
+        client.execute("select 1", "admin", bearer=auth.token("admin", ttl=-60))
+
+
+def test_analyst_token_cannot_claim_to_be_admin_in_the_header() -> None:
+    """The old harness trusted X-Trino-User; now the header must match the signed `sub`."""
+    with pytest.raises(client.TrinoError, match="cannot impersonate user admin"):
+        client.execute("select count(*) from delta.olist.customers", "analyst", claimed_user="admin")
+
+
+def test_unique_id_is_masked_for_the_analyst_and_raw_for_the_admin() -> None:
+    admin_ids = {
+        r[0]
+        for r in client.execute(
+            "select distinct customer_unique_id from delta.olist.customers where customer_state = 'SP'", "admin"
+        )
+    }
+    analyst_ids = {
+        r[0] for r in client.execute("select distinct customer_unique_id from delta.olist.customers", "analyst")
+    }
+    assert not admin_ids & analyst_ids
+    assert analyst_ids == {hashlib.sha256(i.encode()).hexdigest() for i in admin_ids}
+
+
+def test_masked_id_still_counts_distinct_customers() -> None:
+    """Hashing keeps the join key and distinct counts usable: the point of masking over denying."""
+    sql = "select count(distinct customer_unique_id) from delta.olist.customers"
+    masked = client.execute(sql, "analyst")[0][0]
+    raw = client.execute(sql + " where customer_state = 'SP'", "admin")[0][0]
+    assert masked == raw > 0
+
+
+def test_row_filter_limits_the_analyst_to_one_state() -> None:
+    analyst = client.execute("select count(*) from delta.olist.customers", "analyst")[0][0]
+    sp = client.execute("select count(*) from delta.olist.customers where customer_state = 'SP'", "admin")[0][0]
+    everyone = client.execute("select count(*) from delta.olist.customers", "admin")[0][0]
+    assert analyst == sp
+    assert 0 < sp < everyone
