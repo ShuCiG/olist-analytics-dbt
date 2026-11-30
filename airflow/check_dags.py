@@ -174,7 +174,7 @@ for dag_id in sorted(EXPECTED & set(bag.dag_ids)):
     # Lineage (D87): the producer prepares the per-model events, `openlineage` sends
     # them behind it, outside the run's main line
     if PRODUCER in dag.task_ids and (
-        getattr(dag.get_task(PRODUCER).callback, "__name__", None) != "stash_dbt_lineage"
+        getattr(dag.get_task(PRODUCER).callback, "__name__", None) != "stash_dbt_results"
         or LINEAGE not in dag.task_ids
         or dag.get_task(LINEAGE).upstream_task_ids != {PRODUCER}
         or dag.get_task(LINEAGE).downstream_task_ids
@@ -183,6 +183,19 @@ for dag_id in sorted(EXPECTED & set(bag.dag_ids)):
         or dag.get_task(LINEAGE).trigger_rule != "none_skipped"
     ):
         print(f"{dag_id}: lineage not wired ({PRODUCER} callback -> {LINEAGE})", file=sys.stderr)
+        missing.add(dag_id)
+    # Traces (#362, D143): the load and the publish step run under a stage span of the run's
+    # trace, `trace_run` closes it (spans of the dbt results + the root span) after all
+    # of them, whatever their state
+    if (
+        "trace_run" not in dag.task_ids
+        or dag.get_task("trace_run").trigger_rule != "all_done"
+        or EDR_REPORT not in dag.get_task("trace_run").upstream_task_ids
+        or "OLIST_RUN_KEY" not in (dag.get_task("dlt_ingest").env or {})
+        or "OLIST_RUN_KEY" not in (dag.get_task("trace_run").env or {})
+        or "observability.cli stage publish" not in dag.get_task(EDR_REPORT).bash_command
+    ):
+        print(f"{dag_id}: traces not wired (OLIST_RUN_KEY, publish stage, trace_run)", file=sys.stderr)
         missing.add(dag_id)
     # The dashboard's job (#197): from its exposure, in the DAG of the marts the live app reads
     if PRODUCER in dag.task_ids and [

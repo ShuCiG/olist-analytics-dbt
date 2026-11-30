@@ -669,7 +669,7 @@ Cost of each build, by its UTC time window:
 ## Airflow
 
 ```bash
-docker compose -f airflow/docker-compose.yml up -d --build      # UI: http://localhost:8080, Mailpit: :8025, Marquez: :3000
+docker compose -f airflow/docker-compose.yml up -d --build      # UI: http://localhost:8080, Mailpit: :8025, Marquez: :3000, Jaeger: :16686
 docker compose -f airflow/docker-compose.yml exec airflow-scheduler \
   airflow dags trigger olist_elt_duckdb --conf '{"until": "2017-06"}'   # catch up to a month at once
 ```
@@ -677,6 +677,20 @@ docker compose -f airflow/docker-compose.yml exec airflow-scheduler \
 Or run a published image instead of building: `OLIST_AIRFLOW_IMAGE=ghcr.io/shucig/olist-airflow:<sha>` in
 `airflow/.env`. BigQuery key, DAG params, alert settings, lineage in Marquez, reset and re-running a failed month:
 [airflow/README.md](../airflow/README.md).
+
+## Traces and logs
+
+Each DAG run is one trace in Jaeger (http://localhost:16686, service `olist-pipeline`, operation `pipeline_run`): stage spans
+`load`, `transform`, `tests`, `publish` and a span per dbt model and test. The trace id is in every JSON log line of the run
+(`trace_id`) and is derived from `<dag_id>__<run_id>`. Jaeger keeps traces in memory only; `OTEL_EXPORTER_OTLP_ENDPOINT=` (empty,
+in `airflow/.env`) switches the export off. Outside Airflow:
+
+```bash
+export OLIST_RUN_KEY=my-run OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318    # or OLIST_TRACE_FILE=trace.jsonl
+uv run python ingestion/pipeline.py                                              # stage load
+(cd transform && uv run dbt build --exclude package:elementary)
+uv run python -m observability.cli dbt-trace --run-results transform/target/run_results.json --manifest transform/target/manifest.json
+```
 
 ## Development hooks
 

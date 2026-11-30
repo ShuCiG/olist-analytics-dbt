@@ -5,8 +5,8 @@ report, writes <out>/index.html and <out>/data.json for GitHub Pages (/status/).
     uv run python .github/scripts/status_report.py --inputs status-inputs --out _site/status \
         --slo _site/slo/data.json
 
-Inputs folder: run_results.json, manifest.json, optional sources.json and
-contract-*.json (`datacontract ci --output-format json`). Commit and run URL come from
+Inputs folder: run_results.json, manifest.json, optional sources.json, trace.jsonl
+(spans of the run, observability/) and contract-*.json (`datacontract ci --output-format json`). Commit and run URL come from
 the GitHub Actions environment (GITHUB_SHA, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID).
 """
 
@@ -42,11 +42,12 @@ def collect(inputs: Path, slo_path: Path | None, env: dict[str, str]) -> dict[st
     manifest = read_json(inputs / "manifest.json")
     sources = read_json(inputs / "sources.json") if (inputs / "sources.json").exists() else None
     contracts = [status.contract(read_json(p)) for p in sorted(inputs.glob("contract-*.json"))]
+    spans = [json.loads(line) for line in (inputs / "trace.jsonl").read_text(encoding="utf-8").splitlines() if line] if (inputs / "trace.jsonl").exists() else []
     slos = read_json(slo_path)["slos"] if slo_path and slo_path.exists() else []
     meta: dict[str, Any] = {"sha": env.get("GITHUB_SHA", "")}
     if env.get("GITHUB_RUN_ID"):
         meta["run_url"] = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
-    return status.build_status(run_results, manifest, contracts, sources, slos, meta)
+    return status.build_status(run_results, manifest, contracts, sources, slos, meta, spans)
 
 
 def main() -> None:

@@ -431,6 +431,11 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # Trace of this build (observability/, #362): the ingest writes its `load` span, the
+      # dbt results become the rest; trace.jsonl goes to the /status/ page
+      OLIST_RUN_KEY: ci-${{ github.run_id }}
+      OLIST_TRACE_FILE: ${{ runner.temp }}/status-inputs/trace.jsonl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -440,6 +445,11 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --frozen
+
+      - name: Prepare status inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/status-inputs"
+          echo "OLIST_RUN_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
 
       - name: Cache Kaggle dataset
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -452,9 +462,7 @@ jobs:
         run: uv run python ingestion/pipeline.py
 
       # Inputs of the /status/ page (D125): the tools' own result files, collected here
-      # and published by deploy-prod
-      - name: Prepare status inputs
-        run: mkdir -p "$RUNNER_TEMP/status-inputs"
+      # and published by deploy-prod (folder created above)
 
       # Data product (D36): the source must meet the input contract before dbt runs
       - name: Input data contract (raw)
@@ -508,6 +516,12 @@ jobs:
           for f in run_results manifest sources; do
             cp "transform/target/$f.json" "$RUNNER_TEMP/status-inputs/" || true
           done
+
+      # Spans of the build (#362): stages transform + tests, a span per model and test,
+      # the root span. Joins the ingest's `load` span (same OLIST_RUN_KEY).
+      - name: Trace the build
+        if: always()
+        run: uv run python -m observability.cli dbt-trace --run-results transform/target/run_results.json --manifest transform/target/manifest.json --run-start "$OLIST_RUN_START"
 
       # Test descriptions for the failure email (notify-failure); written even when
       # the build fails, since dbt parses before it runs anything

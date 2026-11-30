@@ -151,3 +151,42 @@ def test_workflow_hands_the_build_results_to_the_deploy() -> None:
     assert "--name status-inputs" in deploy and "status_report.py" in deploy and "--out _site/status" in deploy
     # the SLO report is written before the page reads it
     assert deploy.index("slo_report.py") < deploy.index("status_report.py")
+
+
+def _span(name: str, seconds: float, **attributes: Any) -> dict[str, Any]:
+    return {"name": name, "trace_id": "ab" * 16, "span_id": f"{abs(hash(name)) % 10**16:016x}", "parent_id": None,
+            "start_ns": 0, "end_ns": int(seconds * 1e9), "attributes": attributes, "status": "UNSET"}
+
+
+def test_trace_goes_to_the_page_with_stages_and_the_span_of_a_finding() -> None:
+    finding_id = next(r["unique_id"] for r in RUN_RESULTS["results"] if r["status"] in ("warn", "error", "fail"))
+    spans = [
+        _span("pipeline_run", 90),
+        _span("tests", 20),
+        _span("load", 12.5),
+        _span("transform", 60),
+        _span("fct_orders", 31, unique_id="model.olist.fct_orders", model="fct_orders", layer="marts"),
+        _span("the_test", 2, unique_id=finding_id, model="the_test", layer="marts"),
+    ]
+    report = status.build_status(RUN_RESULTS, MANIFEST, [], None, [], {}, spans)
+    trace = report["trace"]
+    assert trace["trace_id"] == "ab" * 16
+    assert [s["name"] for s in trace["stages"]] == ["load", "transform", "tests"], "pipeline order, root left out"
+    assert trace["slowest"][0]["model"] == "fct_orders" and trace["slowest"][0]["seconds"] == 31.0
+    assert "span_ids" not in trace
+    assert any(f["span_id"] for f in report["findings"])
+    page = load("data-product/status_site.py", "status_site").render(report)
+    assert "ab" * 16 in page and "Build trace" in page and "fct_orders" in page
+
+
+def test_page_without_spans_says_so() -> None:
+    report = status.build_status(RUN_RESULTS, MANIFEST, [], None, [], {})
+    assert report["trace"] is None
+    assert "No trace for this build" in load("data-product/status_site.py", "status_site").render(report)
+
+
+def test_ci_traces_the_build_into_the_status_inputs() -> None:
+    job = WORKFLOW["jobs"]["dbt-build"]
+    assert job["env"]["OLIST_TRACE_FILE"].endswith("/status-inputs/trace.jsonl") and job["env"]["OLIST_RUN_KEY"]
+    commands = [s.get("run", "") for s in job["steps"]]
+    assert any("observability.cli dbt-trace" in c for c in commands)

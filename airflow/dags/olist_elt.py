@@ -32,8 +32,10 @@ Recipients in the Airflow Variable
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +80,7 @@ DBT_EXECUTABLE = VENV_BIN / "dbt"
 DBT_MANIFEST = DBT_PROJECT_DIR / "target_airflow" / "manifest.json"
 # Volume for dbt's partial parse caches (docker-compose.yml; Cosmos' own cache dir
 # is set there too, AIRFLOW__COSMOS__CACHE_DIR): a recreated container keeps them
+log = logging.getLogger(__name__)
 DBT_CACHE_DIR = Path("/opt/dbt-cache")
 GCP_KEY = Path(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent"))
 # Elementary's CLI, own venv (Dockerfile). Reports land in the mounted data folder,
@@ -104,6 +107,9 @@ SYNTHETIC_FLAG = f"--synthetic-every-hours 24 --synthetic-max-months {SYNTHETIC_
 # env var read only in dbt_project.yml keeps it (D50).
 AS_OF = "{{ ti.xcom_pull(task_ids='has_new_orders', key='as_of') or '' }}"
 DBT_CLOCK_ENV = {"OLIST_AS_OF": AS_OF}
+# Traces and logs (#362, D143): one run key per DAG run names the trace (observability/);
+# the exporter (Jaeger) comes from the container env OTEL_EXPORTER_OTLP_ENDPOINT
+TRACE_ENV = {"OLIST_RUN_KEY": "{{ dag.dag_id }}__{{ run_id }}"}
 # Retries (warehouses with retries, D53): see wait_for_producer
 PRODUCER_TASK_ID = "dbt.dbt_producer_watcher"
 PRODUCER_TIMEOUT = pendulum.duration(minutes=20)
@@ -182,6 +188,19 @@ APPLY_DELETIONS = "apply_deletions"
 # Last line of dbt's apply_deletion_requests, the task's XCom: people deleted by this run
 DELETIONS_MARKER = "DELETIONS_APPLIED="
 NO_DELETIONS = 98  # exit code of check_deletions when the run applied nothing: a skip
+
+
+def stash_dbt_results(project_dir: str, context, exposures: list[dict] | None = None, trace_dir: str = "") -> None:
+    """Producer's callback: the model events for OpenLineage (olist_lineage.py), and a
+    copy of the build's run_results.json + manifest.json for `trace_run` (#362): the
+    producer's target folder is gone once the task ends."""
+    stash_dbt_lineage(project_dir, context, exposures)
+    try:
+        Path(trace_dir).mkdir(parents=True, exist_ok=True)
+        for name in ("run_results.json", "manifest.json"):
+            shutil.copy(Path(project_dir) / "target" / name, Path(trace_dir) / name)
+    except Exception:
+        log.warning("Trace: dbt results not copied", exc_info=True)
 
 
 def deletions_applied(xcom: str | None) -> int:
@@ -341,7 +360,7 @@ def build_dag(wh: Warehouse) -> DAG:
                 " {{ '--full-refresh' if params.full_refresh else '' }}"
             ),
             cwd=str(PROJECT_DIR),
-            env=wh.env,
+            env={**wh.env, **TRACE_ENV},
             append_env=True,
             **({"pool": wh.pool} if wh.pool else {}),
         )
@@ -380,8 +399,11 @@ def build_dag(wh: Warehouse) -> DAG:
                     # One OpenLineage event per model (and the dashboard), sent by
                     # `openlineage` (olist_lineage.py). Cosmos calls it after the
                     # build, failed or not, before it raises
-                    "callback": stash_dbt_lineage,
-                    "callback_args": {"exposures": exposures(MANIFEST) if wh.dashboard else []},
+                    "callback": stash_dbt_results,
+                    "callback_args": {
+                        "exposures": exposures(MANIFEST) if wh.dashboard else [],
+                        "trace_dir": str(DBT_CACHE_DIR / f"trace_{wh.name}"),
+                    },
                     # Unit tests check logic on fixtures: CI's job, not the data pipeline's
                     "dbt_cmd_flags": ["--exclude-resource-type", "unit_test"],
                     **({"pool": wh.pool} if wh.pool else {}),
@@ -458,25 +480,53 @@ def build_dag(wh: Warehouse) -> DAG:
         # out a half-written file. In the pool: on DuckDB edr's dbt opens the file.
         report_dir = REPORTS_DIR / f"airflow_{wh.name}"
         edr_dir = DBT_CACHE_DIR / f"edr_{wh.name}"
+        # Stage `publish` of the run's trace (#362): the chain runs under
+        # observability.cli, which keeps its exit code (the skip code too). The chain is
+        # in an env var so no quoting is needed around it.
+        edr_chain = (
+            f"cd {DBT_PROJECT_DIR} && mkdir -p {report_dir} {edr_dir}"
+            f" && printf 'anonymous_usage_tracking: false\\n' > {edr_dir / 'config.yml'}"
+            f" && {EDR_BIN / 'edr'} report --profiles-dir {DBT_PROJECT_DIR}"
+            f" --profile-target {wh.dbt_target} --config-dir {edr_dir} --target-path {edr_dir}"
+            f" --file-path {report_dir / 'index.tmp.html'} --env airflow_{wh.name}"
+            " --days-back 30 --open-browser false"
+            f" && mv {report_dir / 'index.tmp.html'} {report_dir / 'index.html'}"
+            f" || exit {EDR_FAILED}"
+        )
         edr_report = BashOperator(
             task_id="edr_report",
-            bash_command=(
-                f"mkdir -p {report_dir} {edr_dir}"
-                f" && printf 'anonymous_usage_tracking: false\\n' > {edr_dir / 'config.yml'}"
-                f" && {EDR_BIN / 'edr'} report --profiles-dir {DBT_PROJECT_DIR}"
-                f" --profile-target {wh.dbt_target} --config-dir {edr_dir} --target-path {edr_dir}"
-                f" --file-path {report_dir / 'index.tmp.html'} --env airflow_{wh.name}"
-                " --days-back 30 --open-browser false"
-                f" && mv {report_dir / 'index.tmp.html'} {report_dir / 'index.html'}"
-                f" || exit {EDR_FAILED}"
-            ),
-            cwd=str(DBT_PROJECT_DIR),
+            bash_command=f'{VENV_BIN / "python"} -m observability.cli stage publish -- bash -c "$EDR_CHAIN"',
+            cwd=str(PROJECT_DIR),
             # edr calls `dbt` from PATH: the edr venv's must come first
-            env={**wh.env, "PATH": f"{EDR_BIN}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+            env={
+                **wh.env,
+                **TRACE_ENV,
+                "EDR_CHAIN": edr_chain,
+                "PATH": f"{EDR_BIN}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            },
             append_env=True,
             skip_on_exit_code=EDR_FAILED,
             trigger_rule=TriggerRule.NONE_SKIPPED,
             **({"pool": wh.pool} if wh.pool else {}),
+        )
+
+        # The run's trace (#362, D143): stage spans `transform` and `tests` plus a span
+        # per model and test from the producer's results (copied by stash_dbt_results),
+        # then the root span. After everything that has a span (also after failures),
+        # beside `report`. A run whose dbt step was skipped has no new results: only the
+        # root span is written.
+        trace_run = BashOperator(
+            task_id="trace_run",
+            bash_command=(
+                f"{VENV_BIN / 'python'} -m observability.cli dbt-trace"
+                f" --run-results {DBT_CACHE_DIR / f'trace_{wh.name}' / 'run_results.json'}"
+                f" --manifest {DBT_CACHE_DIR / f'trace_{wh.name}' / 'manifest.json'}"
+                " --run-start {{ dag_run.start_date.isoformat() }}"
+            ),
+            cwd=str(PROJECT_DIR),
+            env={**wh.env, **TRACE_ENV},
+            append_env=True,
+            trigger_rule=TriggerRule.ALL_DONE,
         )
 
         # Which members moved a business metric past its threshold (alerting/metric_drivers.py,
@@ -565,6 +615,7 @@ def build_dag(wh: Warehouse) -> DAG:
         dbt >> metric_drivers >> email_report
         ingest >> schema_email
         dag.get_task(PRODUCER_TASK_ID) >> lineage
+        [edr_report, metric_drivers, check_deletions, schema_email] >> trace_run
     return dag
 
 
