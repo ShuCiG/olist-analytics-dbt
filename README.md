@@ -131,6 +131,7 @@ flowchart LR
 | Semantic layer | dbt Semantic Layer / MetricFlow |
 | Orchestration | Airflow 3 + Astronomer Cosmos (watcher mode) in Docker Compose; image published to GHCR |
 | Lineage | OpenLineage (Airflow provider, Cosmos' dbt events, sqlglot column lineage) → Marquez, local |
+| Logs & traces | structlog (JSON), OpenTelemetry spans per stage and per dbt node → Jaeger (Airflow), trace id on the status page |
 | Dashboard | Streamlit + Altair on Streamlit Community Cloud, read-only service account, dbt exposure |
 | Quality & CI | GitHub Actions, sqlfluff, ruff, pyright (strict on `alerting/`, `data-product/`), pytest, pre-commit, dbt_project_evaluator |
 | Environment | uv, Python 3.12 |
@@ -622,6 +623,16 @@ as FAILED next to the ones built before it ([D89](docs/DECISIONS.md)).
 ![Marquez: lineage of the BigQuery DAG](docs/images/marquez-lineage.png)
 
 *Marquez, BigQuery DAG, upstream of `fct_orders`: the dlt load (left) → raw tables → staging → intermediate → `fct_orders` → its child marts.*
+
+**Logs and traces:** the pipeline logs one JSON line per event (structlog: `run_id`, `trace_id`, `stage`, `model`, `layer`, `duration_s`)
+and one run is one OpenTelemetry trace: spans for the stages `load`, `transform`, `tests` and `publish`, and a span per dbt model and
+test built from the timings in `run_results.json`. The Airflow stack sends them to Jaeger; CI writes the same spans of its full build
+into the [status page](https://shucig.github.io/olist-analytics-dbt/status/), next to the trace id and the span of each warning
+([D143](docs/DECISIONS.md)).
+
+![Jaeger: one pipeline run as a trace](docs/images/jaeger-trace.png)
+
+*Jaeger, one run on DuckDB: the `load` span, then `transform` with a span per model, the root `pipeline_run` over all of it.*
 
 The Airflow image is prod-like: code, dbt packages and manifest baked in, labelled with its git commit, published
 to GHCR on every merge (deploy and roll back by tag). Details: [airflow/README.md](airflow/README.md).

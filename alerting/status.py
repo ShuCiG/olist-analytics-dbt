@@ -33,7 +33,43 @@ def build_totals(run_results: dict[str, Any]) -> dict[str, int]:
     return totals
 
 
-def build_findings(run_results: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
+STAGES = ("load", "transform", "tests", "publish")
+SLOWEST = 5
+
+
+def span_seconds(span: dict[str, Any]) -> float:
+    return round((span["end_ns"] - span["start_ns"]) / 1e9, 1)
+
+
+def build_trace(spans: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The run's trace (observability/, #362) for the page: trace id, the stage spans in
+    pipeline order with seconds and state, the slowest model / test spans and the span id
+    of every dbt node (`unique_id` attribute). `spans`: the JSON lines of the trace file.
+    None when there are no spans."""
+    if not spans:
+        return None
+    stages = [
+        {"name": span["name"], "seconds": span_seconds(span), "failed": span["status"] == "ERROR", "span_id": span["span_id"]}
+        for name in STAGES
+        for span in spans
+        if span["name"] == name
+    ]
+    nodes = [s for s in spans if "unique_id" in s["attributes"]]
+    slowest = sorted(nodes, key=lambda s: s["end_ns"] - s["start_ns"], reverse=True)[:SLOWEST]
+    return {
+        "trace_id": spans[0]["trace_id"],
+        "stages": stages,
+        "slowest": [
+            {"model": s["attributes"]["model"], "layer": s["attributes"].get("layer", ""), "seconds": span_seconds(s), "span_id": s["span_id"]}
+            for s in slowest
+        ],
+        "span_ids": {s["attributes"]["unique_id"]: s["span_id"] for s in nodes},
+    }
+
+
+def build_findings(
+    run_results: dict[str, Any], manifest: dict[str, Any], span_ids: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     """Warned and failed nodes, failures counted, with the description the data team
     wrote for the business reader and the decision (`meta.decision`) that explains why
     the warning is kept. A finding without a decision shows up as unexplained."""
@@ -54,6 +90,7 @@ def build_findings(run_results: dict[str, Any], manifest: dict[str, Any]) -> lis
                 "failures": result.get("failures"),
                 "unit": meta.get("alert_unit", ""),
                 "decision": meta.get("decision", ""),
+                "span_id": (span_ids or {}).get(result["unique_id"], ""),
             }
         )
     findings.sort(key=lambda f: (f["outcome"] != "error", -(f["failures"] or 0), f["name"]))
@@ -113,10 +150,12 @@ def build_status(
     sources: dict[str, Any] | None,
     slos: list[dict[str, Any]],
     meta: dict[str, Any],
+    spans: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The page's data. `contracts`: summaries from `contract()`; `slos`: the `slos` list of
     the SLO report; `meta`: commit, run URL and anything else the caller knows."""
     totals = build_totals(run_results)
+    run_trace = build_trace(spans or [])
     fresh = freshness(sources)
     return {
         "overall": overall(totals, contracts, fresh["totals"]),
@@ -124,7 +163,8 @@ def build_status(
         "dbt_version": run_results["metadata"].get("dbt_version", ""),
         "elapsed_seconds": round(run_results.get("elapsed_time", 0)),
         "totals": totals,
-        "findings": build_findings(run_results, manifest),
+        "findings": build_findings(run_results, manifest, run_trace["span_ids"] if run_trace else None),
+        "trace": {k: v for k, v in run_trace.items() if k != "span_ids"} if run_trace else None,
         "freshness": fresh,
         "contracts": contracts,
         "slos": slos,

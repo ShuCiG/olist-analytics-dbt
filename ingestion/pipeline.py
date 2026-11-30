@@ -113,11 +113,15 @@ from dlt.destinations.exceptions import DatabaseUndefinedRelation
 
 # Run as a script (Airflow, CI) or imported as ingestion.pipeline (tests)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fx_feed
 import holidays_feed
 import synthetic
 import weather_feed
 
+from observability import logs, tracing
+
+log = logs.get_logger()
 ROOT = Path(__file__).resolve().parents[1]
 DUCKDB_PATH = ROOT / "data" / "olist.duckdb"
 # Review labels (sentiment, topic, English translation): CSV batches kept in the repo,
@@ -319,7 +323,7 @@ class SourceDump:
     def _generate(self, until: str) -> dict[str, pa.Table]:
         real = synthetic.Dump({table: self._real(table) for table in synthetic.TABLES})
         generated = synthetic.generate(real, until)
-        print(
+        log.info(
             f"Generated months ({real.last_month}, {until}]: {generated['orders'].num_rows} orders, "
             f"{generated['sellers'].num_rows} new sellers"
         )
@@ -478,7 +482,7 @@ def olist_source(
     loaded_at = datetime.now(UTC)
     customers, deleted_customer_ids = suppress_people(dump.table("customers"), deleted_people)
     if deleted_people:
-        print(
+        log.info(
             f"Deletion requests: {len(deleted_people)} people, "
             f"{len(deleted_customer_ids)} customer rows left out of this load"
         )
@@ -520,7 +524,7 @@ def olist_source(
             state[STATE_KEY] = pc.max(orders["order_purchase_timestamp"]).as_py()[:7]
         if dump.synthetic_until:
             state[SYNTHETIC_VERSION_KEY] = synthetic.VERSION
-        print(
+        log.info(
             f"Order chunk ({loaded_until or 'start'}, {chunk_until or 'end'}]: "
             f"{orders.num_rows} orders, state now {state.get(STATE_KEY)}"
         )
@@ -623,17 +627,17 @@ def load_review_labels(pipeline: dlt.Pipeline, labels_dir: Path) -> int:
     """
     table, sha = read_review_labels(labels_dir)
     if not table.num_rows:
-        print("No review label files: review_labels not loaded")
+        log.info("No review label files: review_labels not loaded")
         return 0
     if loaded_labels_sha(pipeline) == sha:
-        print(f"Review labels unchanged ({sha}): load skipped")
+        log.info(f"Review labels unchanged ({sha}): load skipped")
         return 0
     table = table.append_column("labels_sha", pa.array([sha] * table.num_rows, type=pa.string()))
     table = with_loaded_at(with_required(table, ["review_id"]), datetime.now(UTC))
     pipeline.run(
         dlt.resource([table], name="review_labels", write_disposition="replace", primary_key="review_id")
     )
-    print(f"Review labels {sha}: {table.num_rows} rows loaded")
+    log.info(f"Review labels {sha}: {table.num_rows} rows loaded")
     return table.num_rows
 
 
@@ -659,7 +663,7 @@ def load_holidays(pipeline: dlt.Pipeline, today: date) -> int:
     wanted = set(range(HOLIDAYS_FIRST_YEAR, today.year + 2))
     missing = sorted(wanted - loaded_holiday_years(pipeline))
     if not missing:
-        print("Holidays complete: load skipped")
+        log.info("Holidays complete: load skipped")
         return 0
     rows = holidays_feed.fetch_years(missing)
     table = pa.Table.from_pylist(rows, schema=pa.schema([(c, pa.string()) for c in HOLIDAY_COLUMNS]))
@@ -667,7 +671,7 @@ def load_holidays(pipeline: dlt.Pipeline, today: date) -> int:
     pipeline.run(
         dlt.resource([table], name="holidays", write_disposition="merge", primary_key="holiday_date")
     )
-    print(f"Holidays {missing[0]}-{missing[-1]}: {table.num_rows} rows loaded")
+    log.info(f"Holidays {missing[0]}-{missing[-1]}: {table.num_rows} rows loaded")
     return table.num_rows
 
 
@@ -719,7 +723,7 @@ def load_weather(pipeline: dlt.Pipeline, today: date) -> int:
     """
     missing = weather_range(pipeline, today)
     if missing is None:
-        print("Weather complete: load skipped")
+        log.info("Weather complete: load skipped")
         return 0
     rows = weather_feed.fetch_range(*missing)
     table = pa.Table.from_pylist(rows, schema=pa.schema([(c, pa.string()) for c in WEATHER_COLUMNS]))
@@ -727,7 +731,7 @@ def load_weather(pipeline: dlt.Pipeline, today: date) -> int:
     pipeline.run(
         dlt.resource([table], name="weather_daily", write_disposition="merge", primary_key=["state", "weather_date"])
     )
-    print(f"Weather {missing[0]}..{missing[1]}: {table.num_rows} rows loaded")
+    log.info(f"Weather {missing[0]}..{missing[1]}: {table.num_rows} rows loaded")
     return table.num_rows
 
 
@@ -765,7 +769,7 @@ def load_fx_rates(pipeline: dlt.Pipeline, today: date) -> int:
     """
     asked = fx_range(pipeline, today)
     if asked is None:
-        print("FX rates: no orders yet, load skipped")
+        log.info("FX rates: no orders yet, load skipped")
         return 0
     fetched = fx_feed.fetch_range(*asked)
     with pipeline.sql_client() as client:
@@ -779,12 +783,12 @@ def load_fx_rates(pipeline: dlt.Pipeline, today: date) -> int:
             known = {}
     rows = [r for r in fetched if known.get(r["rate_date"]) != (r["brl_per_usd"], r["source"])]
     if not rows:
-        print(f"FX rates {asked[0]}..{asked[1]}: nothing new")
+        log.info(f"FX rates {asked[0]}..{asked[1]}: nothing new")
         return 0
     table = pa.Table.from_pylist(rows, schema=pa.schema([(c, pa.string()) for c in FX_COLUMNS]))
     table = with_loaded_at(with_required(table, ["rate_date", "brl_per_usd"]), datetime.now(UTC))
     pipeline.run(dlt.resource([table], name="fx_rates_daily", write_disposition="merge", primary_key="rate_date"))
-    print(f"FX rates {asked[0]}..{asked[1]}: {table.num_rows} new or changed rates loaded")
+    log.info(f"FX rates {asked[0]}..{asked[1]}: {table.num_rows} new or changed rates loaded")
     return table.num_rows
 
 
@@ -829,7 +833,7 @@ def restore_cursor(pipeline: dlt.Pipeline, status: OrdersStatus | None) -> str |
     last_order_at = status[1] if status else None
     if local_cursor != (last_order_at[:7] if last_order_at else None):
         if local_cursor:
-            print(
+            log.info(
                 f"Local dlt state has orders until {local_cursor}, the destination "
                 f"until {last_order_at[:7] if last_order_at else 'none'}: state reset from the destination"
             )
@@ -893,7 +897,7 @@ def synthetic_until(
             months.append(until)
         elif next_only and cursor and cursor >= last_real_month:
             if max_months is not None and cursor >= feed_end:
-                print(f"Generated feed ended: {max_months} months after the dump, last month {feed_end}")
+                log.info(f"Generated feed ended: {max_months} months after the dump, last month {feed_end}")
                 return max(months) if months else None
             if last_loaded_at and last_loaded_at.tzinfo is None:
                 last_loaded_at = last_loaded_at.replace(tzinfo=UTC)
@@ -901,7 +905,7 @@ def synthetic_until(
             if due:
                 months.append(next_month(cursor))
             else:
-                print(f"Next generated month due {every_hours:g} h after the last load ({last_loaded_at})")
+                log.info(f"Next generated month due {every_hours:g} h after the last load ({last_loaded_at})")
     return max(months) if months else None
 
 
@@ -1045,6 +1049,13 @@ def make_destination(name: str, duckdb_path: Path):
 
 
 def main() -> None:
+    logs.configure()
+    # Stage `load` of the run's trace (D143); the exporters come from the environment
+    with tracing.stage("load"):
+        run()
+
+
+def run() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1105,7 +1116,7 @@ def main() -> None:
         args.synthetic_max_months,
     )
     if not args.full_refresh and nothing_to_load(pipeline, dump, args.until, cursor):
-        print(f"No new order months after {loaded_until(pipeline)}: load skipped")
+        log.info(f"No new order months after {loaded_until(pipeline)}: load skipped")
         orders_loaded, added_columns, dropped_columns = 0, {}, {}
     else:
         source = olist_source(
@@ -1116,16 +1127,16 @@ def main() -> None:
             deleted_people=read_deletion_requests(pipeline, args.destination),
         )
         load_info = pipeline.run(source, refresh="drop_sources") if args.full_refresh else pipeline.run(source)
-        print(load_info)
+        log.info("load_info", info=str(load_info))
         normalize_info = pipeline.last_trace.last_normalize_info if pipeline.last_trace else None
         assert normalize_info is not None, "pipeline.run() finished without a normalize step"
         orders_loaded = normalize_info.row_counts.get("orders", 0)
         added_columns = new_columns(load_info, pipeline.default_schema)
         for table, columns in added_columns.items():
-            print(f"New source columns in {table}: {', '.join(columns)} (stored in raw only)")
+            log.info(f"New source columns in {table}: {', '.join(columns)} (stored in raw only)")
         dropped_columns = removed_columns(dump, pipeline.default_schema)
         for table, columns in dropped_columns.items():
-            print(f"Source columns missing in {table}: {', '.join(columns)} (loaded as nulls)")
+            log.info(f"Source columns missing in {table}: {', '.join(columns)} (loaded as nulls)")
         status = orders_status(pipeline)
     label_new_reviews(pipeline, LABELS_DIR)
     labels_loaded = load_review_labels(pipeline, LABELS_DIR)

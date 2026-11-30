@@ -7,7 +7,7 @@
 #   docker compose -f airflow/docker-compose.yml up -d --build
 #   UI: http://localhost:8080, alert emails (Mailpit): http://localhost:8025,
 #   Elementary reports: http://localhost:8081 (also in the UI: Browse → Elementary),
-#   lineage (Marquez): http://localhost:3000
+#   lineage (Marquez): http://localhost:3000, traces (Jaeger): http://localhost:16686
 # BigQuery DAG: set GCP_KEY_FILE in airflow/.env (see .env.example).
 
 x-airflow-common: &airflow-common
@@ -85,6 +85,10 @@ x-airflow-common: &airflow-common
     # can leave a task stuck in `running` (provider docs); a slow send is cut after
     # [openlineage] execution_timeout (10 s) either way
     AIRFLOW__OPENLINEAGE__EXECUTE_IN_THREAD: "true"
+    # Traces (#362, D143): the project code (observability/) sends the stage and model
+    # spans of each run over OTLP/HTTP to Jaeger, which is its own collector. A task
+    # whose Jaeger is down only logs an export error. Empty = no export.
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://jaeger:4318}
   volumes:
     # Data only (warehouse files); the code comes from the image
     - ../data:/opt/project/data
@@ -117,6 +121,16 @@ services:
       - ../data/elementary:/srv/elementary:ro
     ports:
       - "127.0.0.1:8081:8081"
+    restart: always
+
+  # Traces (#362, D143): Jaeger v2 is an OpenTelemetry collector with a UI. OTLP/HTTP
+  # in on :4318 (in-memory storage: traces vanish on restart, the logs stay), UI on
+  # :16686. One trace per DAG run: load, transform, tests, publish.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
     restart: always
 
   # Lineage (D87): Marquez, the OpenLineage reference backend. API (events in,
