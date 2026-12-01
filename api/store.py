@@ -17,12 +17,13 @@ from typing import Any
 from api.models import JobKind, JobStatus
 
 # Forward only. running -> queued is the one way back: a failed attempt that will be retried;
-# attempts only ever grows, and succeeded / failed are final.
+# attempts only ever grows, and succeeded / failed / cancelled are final.
 ALLOWED: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.queued: frozenset({JobStatus.running}),
-    JobStatus.running: frozenset({JobStatus.succeeded, JobStatus.failed, JobStatus.queued}),
+    JobStatus.queued: frozenset({JobStatus.running, JobStatus.cancelled}),
+    JobStatus.running: frozenset({JobStatus.succeeded, JobStatus.failed, JobStatus.queued, JobStatus.cancelled}),
     JobStatus.succeeded: frozenset(),
     JobStatus.failed: frozenset(),
+    JobStatus.cancelled: frozenset(),
 }
 
 SCHEMA = """
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL,
-    result TEXT
+    result TEXT,
+    owner TEXT
 );
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT PRIMARY KEY,
@@ -66,6 +68,7 @@ class JobRow:
     kind: JobKind
     params: dict[str, Any]
     status: JobStatus
+    owner: str | None
     attempts: int
     created_at: float
     started_at: float | None
@@ -79,6 +82,7 @@ def _row(r: sqlite3.Row) -> JobRow:
         kind=JobKind(r["kind"]),
         params=json.loads(r["params"]),
         status=JobStatus(r["status"]),
+        owner=r["owner"],
         attempts=r["attempts"],
         created_at=r["created_at"],
         started_at=r["started_at"],
@@ -95,6 +99,9 @@ class JobStore:
         try:
             db.execute("PRAGMA journal_mode=WAL")  # readers do not block the writer; persists in the file
             db.executescript(SCHEMA)
+            # A file made before clients existed has no owner column
+            if "owner" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN owner TEXT")
         finally:
             db.close()
 
@@ -118,9 +125,13 @@ class JobStore:
             db.execute("SELECT 1 FROM jobs LIMIT 1")
 
     def create_job(
-        self, *, key: str, body_hash: str, kind: JobKind, params: dict[str, Any], now: float
+        self, *, key: str, body_hash: str, kind: JobKind, params: dict[str, Any], now: float, owner: str | None = None
     ) -> tuple[JobRow, bool]:
-        """The job for this key; True if it was created now. Same key, other body: IdempotencyConflict."""
+        """The job for this key; True if it was created now. Same key, other body: IdempotencyConflict.
+
+        Keys belong to the client: the caller passes `owner` and the same key from another client is another key.
+        """
+        key = f"{owner}:{key}" if owner else key
         with self._tx() as db:
             known = db.execute(
                 "SELECT i.body_hash, j.* FROM idempotency_keys i JOIN jobs j ON j.id = i.job_id WHERE i.key = ?",
@@ -132,8 +143,8 @@ class JobStore:
                 return _row(known), False
             job_id = str(uuid.uuid4())
             db.execute(
-                "INSERT INTO jobs (id, kind, params, status, created_at) VALUES (?, ?, ?, ?, ?)",
-                (job_id, kind.value, json.dumps(params, sort_keys=True), JobStatus.queued.value, now),
+                "INSERT INTO jobs (id, kind, params, status, created_at, owner) VALUES (?, ?, ?, ?, ?, ?)",
+                (job_id, kind.value, json.dumps(params, sort_keys=True), JobStatus.queued.value, now, owner),
             )
             db.execute(
                 "INSERT INTO idempotency_keys (key, body_hash, job_id) VALUES (?, ?, ?)", (key, body_hash, job_id)
@@ -175,6 +186,26 @@ class JobStore:
                     (new.value, now, json.dumps(result) if result is not None else None, job_id),
                 )
             return self._get(db, job_id)
+
+    def cancel(self, job_id: str, *, now: float, by: str) -> tuple[JobRow, bool]:
+        """Cancel a queued or running job; True if it changed now.
+
+        A cancelled job asked again is returned as it is (False). A succeeded or failed job
+        raises IllegalTransition. The check and the update share one transaction, so a job
+        that finishes at the same moment is either cancelled or finished, never both.
+        """
+        with self._tx() as db:
+            current = self._get(db, job_id)
+            if current.status is JobStatus.cancelled:
+                return current, False
+            if JobStatus.cancelled not in ALLOWED[current.status]:
+                raise IllegalTransition(job_id, current.status, JobStatus.cancelled)
+            result = {"exit_code": None, "summary": f"cancelled by {by}", "output_tail": "", "artifact": None}
+            db.execute(
+                "UPDATE jobs SET status = ?, finished_at = ?, result = ? WHERE id = ?",
+                (JobStatus.cancelled.value, now, json.dumps(result), job_id),
+            )
+            return self._get(db, job_id), True
 
     def unfinished(self) -> list[JobRow]:
         with self._tx() as db:

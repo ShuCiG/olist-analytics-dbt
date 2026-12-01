@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from api.app import create_app
+from api.clients import Client, Role
 from api.problems import MEDIA_TYPE
 from api.settings import REPO, Settings
 
@@ -20,7 +21,7 @@ SCHEMA_PATH = REPO / "api" / "openapi.json"
 def build_schema() -> dict[str, Any]:
     """The OpenAPI document; needs no secret and touches no real job store."""
     with tempfile.TemporaryDirectory() as tmp:
-        app = create_app(Settings(hmac_secret=b"x" * 32, db_path=Path(tmp) / "schema.sqlite3"))
+        app = create_app(Settings(clients=(Client("schema", b"x" * 32, Role.admin),), db_path=Path(tmp) / "schema.sqlite3"))
         schema: dict[str, Any] = app.openapi()
     # FastAPI documents error models as application/json; the service answers problem+json
     for methods in schema["paths"].values():

@@ -5,13 +5,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from api.clients import Client, parse_clients
+
 REPO = Path(__file__).resolve().parents[1]
-MIN_SECRET_BYTES = 32
 
 
 @dataclass(frozen=True)
 class Settings:
-    hmac_secret: bytes
+    clients: tuple[Client, ...]
     db_path: Path = REPO / "data" / "api_jobs.sqlite3"
     replay_window_seconds: int = 300
     max_attempts: int = 2
@@ -22,18 +23,20 @@ class Settings:
     repo_root: Path = REPO
 
     def __post_init__(self) -> None:
-        if len(self.hmac_secret) < MIN_SECRET_BYTES:
-            raise ValueError(f"API_HMAC_SECRET must be at least {MIN_SECRET_BYTES} bytes")
+        if not self.clients:
+            raise ValueError("at least one client is required")
+        if len({c.id for c in self.clients}) != len(self.clients):
+            raise ValueError("client ids must be unique")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
         env = os.environ if env is None else env
-        secret = env.get("API_HMAC_SECRET")
-        if not secret:
-            raise ValueError("API_HMAC_SECRET is not set (see api/.env.example)")
+        raw_clients = env.get("API_CLIENTS")
+        if not raw_clients:
+            raise ValueError("API_CLIENTS is not set (see api/.env.example)")
         csv_dir = env.get("OLIST_CSV_DIR")
         return cls(
-            hmac_secret=secret.encode(),
+            clients=parse_clients(raw_clients),
             db_path=Path(env.get("API_DB_PATH", str(cls.db_path))),
             replay_window_seconds=int(env.get("API_REPLAY_WINDOW_SECONDS", cls.replay_window_seconds)),
             max_attempts=int(env.get("API_MAX_ATTEMPTS", cls.max_attempts)),

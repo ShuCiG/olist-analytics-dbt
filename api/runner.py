@@ -4,9 +4,13 @@ No shell and no free-form arguments: the command is built from validated fields,
 the pipeline and dbt run against the local DuckDB file, never a cloud warehouse.
 """
 
+import contextlib
+import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -15,13 +19,17 @@ from typing import Any, Protocol
 
 from api.models import JobKind, JobStatus
 from api.settings import Settings
-from api.store import JobRow, JobStore
+from api.store import IllegalTransition, JobRow, JobStore
 
 TAIL_CHARS = 2000
 
 
 class Runner(Protocol):
     def submit(self, job_id: str) -> None: ...
+
+    def cancel(self, job_id: str) -> None:
+        """Stop the job's process if one is running (the store has already marked the job cancelled)."""
+        ...
 
     def shutdown(self) -> None: ...
 
@@ -54,58 +62,104 @@ def build_command(job: JobRow, settings: Settings) -> tuple[list[str], Path, str
     return argv, root, "tsql_parity/report.md"
 
 
+def kill_tree(process: "subprocess.Popen[str]") -> None:
+    """Kill the process and what it started (dbt and the pipeline start children)."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+
 class SubprocessRunner:
     def __init__(self, store: JobStore, settings: Settings, clock: Callable[[], float] = time.time) -> None:
         self.store = store
         self.settings = settings
         self.clock = clock
         self.pool = ThreadPoolExecutor(max_workers=settings.workers, thread_name_prefix="job")
+        self._lock = threading.Lock()
+        self._processes: dict[str, subprocess.Popen[str]] = {}
+        self._cancelled: set[str] = set()
 
     def submit(self, job_id: str) -> None:
         self.pool.submit(self._run, job_id)
 
+    def cancel(self, job_id: str) -> None:
+        with self._lock:
+            self._cancelled.add(job_id)
+            process = self._processes.get(job_id)
+        if process is not None:
+            kill_tree(process)
+
     def shutdown(self) -> None:
         self.pool.shutdown(wait=False, cancel_futures=True)
 
+    def _move(self, job_id: str, new: JobStatus, result: dict[str, Any] | None = None) -> JobRow | None:
+        """Move the job; None if it was cancelled in the meantime (the cancel wins, the run is dropped)."""
+        try:
+            return self.store.transition(job_id, new, now=self.clock(), result=result)
+        except IllegalTransition as error:
+            if error.old is JobStatus.cancelled:
+                return None
+            raise
+
     def _run(self, job_id: str) -> None:
-        while True:
-            job = self.store.transition(job_id, JobStatus.running, now=self.clock())
-            result = self._attempt(job)
-            if result["exit_code"] == 0:
-                self.store.transition(job_id, JobStatus.succeeded, now=self.clock(), result=result)
-                return
-            if job.attempts >= self.settings.max_attempts:
-                self.store.transition(job_id, JobStatus.failed, now=self.clock(), result=result)
-                return
-            self.store.transition(job_id, JobStatus.queued, now=self.clock())
+        try:
+            while True:
+                job = self._move(job_id, JobStatus.running)
+                if job is None:
+                    return
+                result = self._attempt(job)
+                if result["exit_code"] == 0:
+                    self._move(job_id, JobStatus.succeeded, result)
+                    return
+                if job.attempts >= self.settings.max_attempts:
+                    self._move(job_id, JobStatus.failed, result)
+                    return
+                if self._move(job_id, JobStatus.queued) is None:
+                    return
+        finally:
+            with self._lock:
+                self._cancelled.discard(job_id)
 
     def _attempt(self, job: JobRow) -> dict[str, Any]:
         try:
             argv, cwd, artifact = build_command(job, self.settings)
         except NotConfigured as error:
             return {"exit_code": None, "summary": str(error), "output_tail": "", "artifact": None}
+        process = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=sys.platform != "win32",
+        )
+        with self._lock:
+            self._processes[job.id] = process
+            cancelled = job.id in self._cancelled
+        if cancelled:  # cancel came between "running" and the start of the process
+            kill_tree(process)
         try:
-            done = subprocess.run(
-                argv,
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=self.settings.job_timeout_seconds,
-                check=False,
-            )
+            stdout, stderr = process.communicate(timeout=self.settings.job_timeout_seconds)
         except subprocess.TimeoutExpired:
+            kill_tree(process)
+            process.communicate()
             return {
                 "exit_code": None,
                 "summary": f"timed out after {self.settings.job_timeout_seconds} s",
                 "output_tail": "",
                 "artifact": artifact,
             }
-        ok = done.returncode == 0
+        finally:
+            with self._lock:
+                self._processes.pop(job.id, None)
+        ok = process.returncode == 0
         return {
-            "exit_code": done.returncode,
+            "exit_code": process.returncode,
             "summary": f"{job.kind.value} {'succeeded' if ok else 'failed'} (attempt {job.attempts})",
-            "output_tail": (done.stdout + done.stderr)[-TAIL_CHARS:],
+            "output_tail": (stdout + stderr)[-TAIL_CHARS:],
             "artifact": artifact,
         }

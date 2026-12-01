@@ -748,14 +748,15 @@ the Python RFM model ran out of memory at 100x and was vectorized (#317).
 [`api/`](api/) is a small FastAPI service in front of the pipelines: start a pipeline run, a dbt build or the parity
 check, follow the job, read its result. It carries no business logic; it shows how a service API treats requests:
 
-- **Signed requests:** HMAC-SHA256 over timestamp, nonce, method, path and body; 5 minute window, a nonce works once,
-  constant-time comparison, secret from the environment.
+- **Signed requests:** HMAC-SHA256 over client id, timestamp, nonce, method, path and body; 5 minute window, a nonce
+  works once, constant-time comparison. Each **client** has its own secret and a role (viewer, operator, admin).
 - **Idempotency keys:** same key and body returns the same job, same key with another body is a 409, two requests at
-  once with one key make one job (SQLite write lock).
-- **Job state machine:** `queued` -> `running` -> `succeeded` / `failed`, forward only, final states stay final.
+  once with one key make one job (SQLite write lock). Keys belong to the client.
+- **Job state machine:** `queued` -> `running` -> `succeeded` / `failed` / `cancelled`, forward only, final states stay
+  final. `POST /v1/jobs/{id}/cancel` kills the process of a running job; cancelling twice is the same answer.
 - **Errors** as RFC 7807 `problem+json`; the **OpenAPI schema** is checked in and CI fails a breaking change.
-- Typed end to end: pyright strict, ruff, 40+ tests with httpx `AsyncClient` (replay, conflict, expired timestamp,
-  forged signature, race, illegal transition).
+- Typed end to end: pyright strict, ruff, 60+ tests with httpx `AsyncClient` (replay, conflict, expired timestamp,
+  forged signature, wrong client, wrong role, race, illegal transition, cancel in every state).
 
 How to call it: [`api/README.md`](api/README.md).
 
