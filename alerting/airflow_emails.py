@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
@@ -32,6 +33,11 @@ LOG_NOISE_EVENTS = ("::", "Worker startup parse complete", "Tmp dir root locatio
 ANSI = re.compile(r"\x1b\[[0-9;]*m")  # dbt colors its output
 # STALE reminders: about one a day; half an hour of slack for hourly runs that start late
 REMIND_EVERY_HOURS = 23.5
+# Duration SLO (#341): a run is slow when it takes more than SLOW_FACTOR x the median of
+# the last runs of the same kind, once at least MIN_RUNS of them are known
+SLOW_FACTOR = 2.0
+MIN_RUNS = 5
+KEEP_RUNS = 20
 
 
 @dataclass
@@ -169,6 +175,19 @@ def is_reminder_due(age_h: float, stale_after: float, reminded_at: datetime | No
     return since_h >= REMIND_EVERY_HOURS or since_h > age_h - stale_after
 
 
+def typical_seconds(history: list[float]) -> float | None:
+    """Median of the earlier runs' durations; None while there are fewer than MIN_RUNS."""
+    return statistics.median(history) if len(history) >= MIN_RUNS else None
+
+
+def is_slow(elapsed_s: float, typical_s: float | None) -> bool:
+    return typical_s is not None and elapsed_s > SLOW_FACTOR * typical_s
+
+
+def _minutes(seconds: float) -> str:
+    return f"{seconds / 60:.1f} min"
+
+
 def report_email(
     warehouse: str,
     run_id: str,
@@ -180,6 +199,8 @@ def report_email(
     manifest: str | Path,
     reminded_at: datetime | None = None,
     drivers: dict[str, Any] | None = None,
+    elapsed_s: float | None = None,
+    typical_s: float | None = None,
 ) -> tuple[Email | None, float]:
     """(email or None, hours since new orders) for a run that did not fail.
 
@@ -188,6 +209,8 @@ def report_email(
     marts; else STALE when a reminder is due (`reminded_at` = when the last STALE
     email went out, see is_reminder_due); else no email. `drivers` = the result of the
     metric_drivers task (D110): an OK email shows which members moved a metric past its threshold.
+    `elapsed_s` = the run's duration so far, `typical_s` = median of earlier runs of the same
+    kind (typical_seconds): the email shows both and flags a run longer than SLOW_FACTOR x median.
     """
     dag_id = f"olist_elt_{warehouse}"
     # dbt's totals + warnings from the producer's log of this run
@@ -212,6 +235,11 @@ def report_email(
         "Hours since new orders": round(age_h, 1),
         "dbt build": (dbt_done.removeprefix("Done. ") or "success") if dbt_built else "skipped (nothing new)",
     }
+    slow = elapsed_s is not None and is_slow(elapsed_s, typical_s)
+    if elapsed_s is not None:
+        rows["Run duration"] = _minutes(elapsed_s) + (
+            f" (median of earlier runs {_minutes(typical_s)})" if typical_s is not None else ""
+        )
     prefix = f"[{dag_id}]"
     month = (status["last_order_at"] or "")[:7]
     body = ""
@@ -221,6 +249,8 @@ def report_email(
         subject = f"{prefix} OK: +{loaded} orders, data up to {month}" + (
             f", {n_warn} dbt warning{'s' if n_warn > 1 else ''}" if n_warn else ""
         )
+        if slow and elapsed_s is not None and typical_s is not None:
+            subject += f", slow run ({_minutes(elapsed_s)} vs median {_minutes(typical_s)})"
         # Metrics past the threshold, with who drove the change (metric_drivers, D110)
         if drivers and drivers.get("moved"):
             subject += metric_drivers.subject_hint(drivers)
@@ -228,6 +258,8 @@ def report_email(
         intro = "Fresh data loaded and the marts rebuilt; the dashboard shows it within the hour."
         if stale:
             intro += f" Note: before this run there were no new orders for {age_h:.0f} h."
+        if slow:
+            intro += f" Note: the run took more than {SLOW_FACTOR:g}x the median of earlier runs (see Run duration)."
         if dbt_block:
             # Data-quality tests with severity warn: nothing fails, so this is where they show
             body += dbt_summary.to_html(dbt_done, dbt_block, dbt_summary.test_docs(manifest))
