@@ -130,9 +130,10 @@ end to end, D105) shares the baseline: `uv run pytest fault_injection/test_delet
 ## Job-control API
 
 ```bash
-export API_HMAC_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
+export API_CLIENTS="{\"me\": {\"secret\": \"$(python -c 'import secrets; print(secrets.token_urlsafe(48))')\", \"role\": \"admin\"}}"   # see api/.env.example
 uv run uvicorn api.app:create_app --factory       # http://127.0.0.1:8000/docs
-uv run pytest tests/test_api.py                   # ~25 s, no pipeline or dbt process starts
+uv run pytest tests/test_api.py                   # ~15 s, no pipeline or dbt process starts
+bash tsql_parity/docker_run.sh api                # parity endpoint with the real runner (needs the parity run first, see below)
 uv run python -m api.openapi                      # regenerate api/openapi.json after an API change
 uv run python api/check_openapi.py origin/main    # breaking-change check (CI runs it on PRs)
 ```

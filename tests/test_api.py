@@ -6,6 +6,7 @@ so no pipeline or dbt process runs here (one test drives the real runner with a 
 
 import asyncio
 import json
+import sqlite3
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,22 +19,35 @@ from fastapi import FastAPI
 from api import check_openapi, openapi
 from api import runner as runner_module
 from api.app import create_app
+from api.clients import Client, Role, parse_clients
 from api.models import JobKind, JobStatus
-from api.runner import SubprocessRunner
+from api.runner import Runner, SubprocessRunner
 from api.settings import Settings
-from api.signing import NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signed_headers
+from api.signing import CLIENT_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signed_headers
 from api.store import IllegalTransition, JobStore
 
 SECRET = b"unit-test-secret-unit-test-secret-0123456789"
+SECRETS = {
+    "ops": SECRET,
+    "ops2": b"second-operator-secret-0123456789-abcdefgh",
+    "reader": b"viewer-secret-viewer-secret-0123456789-abcd",
+    "root": b"admin-secret-admin-secret-0123456789-abcdefg",
+}
+ROLES = {"ops": Role.operator, "ops2": Role.operator, "reader": Role.viewer, "root": Role.admin}
+CLIENTS = tuple(Client(name, SECRETS[name], ROLES[name]) for name in SECRETS)
 NOW = 1_800_000_000.0
 
 
 class FakeRunner:
     def __init__(self) -> None:
         self.submitted: list[str] = []
+        self.cancelled: list[str] = []
 
     def submit(self, job_id: str) -> None:
         self.submitted.append(job_id)
+
+    def cancel(self, job_id: str) -> None:
+        self.cancelled.append(job_id)
 
     def shutdown(self) -> None:
         pass
@@ -50,11 +64,11 @@ class Clock:
 class Api:
     """The app plus a client that signs like a real caller."""
 
-    def __init__(self, tmp_path: Path, **settings: Any) -> None:
-        self.settings = Settings(hmac_secret=SECRET, db_path=tmp_path / "jobs.sqlite3", **settings)
+    def __init__(self, tmp_path: Path, runner: Runner | None = None, **settings: Any) -> None:
+        self.settings = Settings(clients=CLIENTS, db_path=tmp_path / "jobs.sqlite3", **settings)
         self.clock = Clock()
         self.runner = FakeRunner()
-        self.app: FastAPI = create_app(self.settings, runner=self.runner, clock=self.clock)
+        self.app: FastAPI = create_app(self.settings, runner=runner or self.runner, clock=self.clock)
         self.store: JobStore = self.app.state.store
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://api.test")
 
@@ -66,12 +80,15 @@ class Api:
         *,
         key: str | None = None,
         headers: dict[str, str] | None = None,
-        secret: bytes = SECRET,
+        secret: bytes | None = None,
         at: float | None = None,
         nonce: str | None = None,
+        client: str = "ops",
     ) -> httpx.Response:
         raw = json.dumps(body).encode() if body is not None else b""
-        sent = signed_headers(secret, method, path, raw, now=self.clock.now if at is None else at, nonce=nonce)
+        sent = signed_headers(
+            secret or SECRETS[client], client, method, path, raw, now=self.clock.now if at is None else at, nonce=nonce
+        )
         if raw:
             sent["Content-Type"] = "application/json"
         if key:
@@ -79,8 +96,10 @@ class Api:
         sent.update(headers or {})
         return await self.client.request(method, path, content=raw, headers=sent)
 
-    async def start(self, key: str = "key-1", body: dict[str, Any] | None = None) -> httpx.Response:
-        return await self.call("POST", "/v1/jobs", body or {"kind": "pipeline"}, key=key)
+    async def start(
+        self, key: str = "key-1", body: dict[str, Any] | None = None, client: str = "ops"
+    ) -> httpx.Response:
+        return await self.call("POST", "/v1/jobs", body or {"kind": "pipeline"}, key=key, client=client)
 
 
 @pytest.fixture
@@ -161,13 +180,13 @@ async def test_forged_signature_is_401(api: Api):
     wrong_secret = await api.call("GET", "/v1/jobs/x", secret=b"not-the-secret-not-the-secret-not-the-secret")
     assert wrong_secret.json()["type"].endswith("bad-signature")
     # Signed for one body, sent with another
-    headers = signed_headers(SECRET, "POST", "/v1/jobs", b'{"kind": "pipeline"}', now=NOW)
+    headers = signed_headers(SECRET, "ops", "POST", "/v1/jobs", b'{"kind": "pipeline"}', now=NOW)
     tampered = await api.client.post(
         "/v1/jobs", content=b'{"kind": "dbt_build"}', headers={**headers, "Idempotency-Key": "k"}
     )
     assert tampered.status_code == 401
     # Signed for one path, sent to another
-    headers = signed_headers(SECRET, "GET", "/healthz", b"", now=NOW)
+    headers = signed_headers(SECRET, "ops", "GET", "/healthz", b"", now=NOW)
     assert (await api.client.get("/v1/jobs/x", headers=headers)).status_code == 401
     # Right length, not hex
     garbage = await api.call("GET", "/v1/jobs/x", headers={SIGNATURE_HEADER: "Z" * 64})
@@ -272,12 +291,15 @@ async def test_status_and_result_follow_the_job(api: Api):
         ([JobStatus.running, JobStatus.failed], JobStatus.queued),
         ([JobStatus.running, JobStatus.failed], JobStatus.succeeded),
         ([JobStatus.running], JobStatus.running),
+        ([JobStatus.cancelled], JobStatus.running),  # cancelled is final too
+        ([JobStatus.cancelled], JobStatus.succeeded),
+        ([JobStatus.running, JobStatus.succeeded], JobStatus.cancelled),
     ],
 )
 async def test_illegal_status_transitions_are_refused(api: Api, path: list[JobStatus], new: JobStatus):
     job_id = (await api.start()).json()["id"]
     for step in path:
-        api.store.transition(job_id, step, now=NOW)
+        api.store.transition(job_id, step, now=NOW)  # cancelled in a path is a plain transition
     before = api.store.get(job_id)
     with pytest.raises(IllegalTransition):
         api.store.transition(job_id, new, now=NOW + 1)
@@ -335,7 +357,7 @@ async def test_runner_marks_a_working_command_succeeded(api: Api, monkeypatch: p
 
 
 def test_commands_come_from_validated_fields_only(tmp_path: Path):
-    settings = Settings(hmac_secret=SECRET, db_path=tmp_path / "j.sqlite3", olist_csv_dir=Path("dump"), repo_root=tmp_path)
+    settings = Settings(clients=CLIENTS, db_path=tmp_path / "j.sqlite3", olist_csv_dir=Path("dump"), repo_root=tmp_path)
     store = JobStore(settings.db_path)
     row, _ = store.create_job(
         key="k", body_hash="h", kind=JobKind.pipeline, params={"until": "2017-03"}, now=NOW
@@ -352,10 +374,240 @@ def test_commands_come_from_validated_fields_only(tmp_path: Path):
 
 def test_settings_refuse_a_short_or_missing_secret():
     with pytest.raises(ValueError, match="at least 32"):
-        Settings(hmac_secret=b"short")
-    with pytest.raises(ValueError, match="API_HMAC_SECRET is not set"):
+        Client("ops", b"short", Role.operator)
+    with pytest.raises(ValueError, match="API_CLIENTS is not set"):
         Settings.from_env({})
-    assert Settings.from_env({"API_HMAC_SECRET": "s" * 40, "API_MAX_ATTEMPTS": "5"}).max_attempts == 5
+    one = json.dumps({"ops": {"secret": "s" * 40, "role": "operator"}})
+    settings = Settings.from_env({"API_CLIENTS": one, "API_MAX_ATTEMPTS": "5"})
+    assert settings.max_attempts == 5
+    assert [(c.id, c.role) for c in settings.clients] == [("ops", Role.operator)]
+    for bad in ["not json", "{}", '{"ops": {"secret": "' + "s" * 40 + '"}}', '{"Ops": {"secret": "' + "s" * 40 + '", "role": "admin"}}',
+                '{"ops": {"secret": "' + "s" * 40 + '", "role": "root"}}']:
+        with pytest.raises(ValueError):
+            parse_clients(bad)
+    with pytest.raises(ValueError, match="unique"):
+        Settings(clients=(Client("a", b"s" * 40, Role.viewer), Client("a", b"t" * 40, Role.admin)))
+
+
+# --- Clients and roles ----------------------------------------------------------------------
+
+
+async def test_an_unknown_client_looks_like_a_wrong_secret(api: Api):
+    unknown = await api.call("GET", "/v1/jobs/x", client="nobody", secret=b"n" * 40)
+    wrong = await api.call("GET", "/v1/jobs/x", secret=b"w" * 40)
+    assert unknown.status_code == wrong.status_code == 401
+    assert unknown.json()["type"] == wrong.json()["type"] == "urn:olist-api:problem:bad-signature"
+    assert unknown.json()["detail"] == wrong.json()["detail"]
+
+
+async def test_the_client_id_is_required_and_part_of_the_signature(api: Api):
+    headers = signed_headers(SECRET, "ops", "GET", "/v1/jobs/x", b"", now=NOW)
+    del headers["X-Client-Id"]
+    missing = await api.client.get("/v1/jobs/x", headers=headers)
+    assert missing.json()["type"].endswith("missing-signature")
+
+    # A request signed by ops but sent as ops2 (an operator too) does not pass
+    headers = signed_headers(SECRET, "ops", "GET", "/v1/jobs/x", b"", now=NOW)
+    swapped = await api.client.get("/v1/jobs/x", headers={**headers, "X-Client-Id": "ops2"})
+    assert swapped.status_code == 401
+    # Another client's secret under my own id
+    assert (await api.call("GET", "/v1/jobs/x", secret=SECRETS["root"])).status_code == 401
+
+
+async def test_a_viewer_reads_but_cannot_start_or_cancel(api: Api):
+    job_id = (await api.start()).json()["id"]
+    assert (await api.call("GET", f"/v1/jobs/{job_id}", client="reader")).status_code == 200
+    assert (await api.call("GET", f"/v1/jobs/{job_id}/result", client="reader")).status_code == 409
+
+    start = await api.start(key="viewer-key", client="reader")
+    assert start.status_code == 403
+    assert start.headers["content-type"] == "application/problem+json"
+    assert start.json()["type"] == "urn:olist-api:problem:insufficient-role"
+    parity = await api.call("POST", "/v1/parity/run", {}, key="p", client="reader")
+    assert parity.status_code == 403
+    cancel = await api.call("POST", f"/v1/jobs/{job_id}/cancel", client="reader")
+    assert cancel.status_code == 403
+    assert api.runner.submitted == [job_id]
+    assert api.runner.cancelled == []
+    job = api.store.get(job_id)
+    assert job is not None
+    assert job.status is JobStatus.queued
+
+
+async def test_the_role_is_checked_after_the_signature(api: Api):
+    forged = await api.call("POST", "/v1/jobs", {"kind": "pipeline"}, key="k", client="reader", secret=b"f" * 40)
+    assert forged.status_code == 401
+
+
+async def test_a_job_knows_its_client_and_keys_are_per_client(api: Api):
+    first = (await api.start(key="same-key", client="ops")).json()
+    second = await api.start(key="same-key", client="ops2")
+    assert second.status_code == 202
+    assert "Idempotent-Replayed" not in second.headers
+    assert second.json()["id"] != first["id"]
+    assert (first["owner"], second.json()["owner"]) == ("ops", "ops2")
+    # The same key from the same client is still the same job
+    again = await api.start(key="same-key", client="ops2")
+    assert again.json()["id"] == second.json()["id"]
+
+
+async def test_one_nonce_may_be_used_by_two_clients(api: Api):
+    nonce = "shared-nonce-0123456789"
+    assert (await api.call("GET", "/v1/jobs/x", nonce=nonce, client="ops")).status_code == 404
+    assert (await api.call("GET", "/v1/jobs/x", nonce=nonce, client="reader")).status_code == 404
+    assert (await api.call("GET", "/v1/jobs/x", nonce=nonce, client="reader")).status_code == 401
+
+
+# --- Cancel ---------------------------------------------------------------------------------
+
+
+async def cancel(api: Api, job_id: str, client: str = "ops") -> httpx.Response:
+    return await api.call("POST", f"/v1/jobs/{job_id}/cancel", client=client)
+
+
+async def test_cancel_a_queued_job(api: Api):
+    job_id = (await api.start()).json()["id"]
+    api.clock.now += 3
+    response = await cancel(api, job_id)
+    assert response.status_code == 200
+    job = response.json()
+    assert (job["status"], job["attempts"], job["started_at"]) == ("cancelled", 0, None)
+    assert job["finished_at"].startswith("2027-01-15T08:00:03")
+    assert api.runner.cancelled == [job_id]
+    result = (await api.call("GET", f"/v1/jobs/{job_id}/result")).json()
+    assert (result["status"], result["exit_code"], result["summary"]) == ("cancelled", None, "cancelled by ops")
+
+
+async def test_cancel_a_running_job(api: Api):
+    job_id = (await api.start()).json()["id"]
+    api.store.transition(job_id, JobStatus.running, now=NOW)
+    response = await cancel(api, job_id)
+    assert response.status_code == 200
+    assert (response.json()["status"], response.json()["attempts"]) == ("cancelled", 1)
+    assert api.runner.cancelled == [job_id]
+
+
+async def test_cancel_twice_is_the_same_answer_and_stops_once(api: Api):
+    job_id = (await api.start()).json()["id"]
+    first = await cancel(api, job_id)
+    second = await cancel(api, job_id)
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    assert "Idempotent-Replayed" not in first.headers
+    assert second.headers["Idempotent-Replayed"] == "true"
+    assert api.runner.cancelled == [job_id]
+    # Even an admin asking later changes nothing
+    assert (await cancel(api, job_id, "root")).json() == first.json()
+
+
+@pytest.mark.parametrize("final", [JobStatus.succeeded, JobStatus.failed])
+async def test_a_finished_job_cannot_be_cancelled(api: Api, final: JobStatus):
+    job_id = (await api.start()).json()["id"]
+    api.store.transition(job_id, JobStatus.running, now=NOW)
+    done = {"exit_code": 0, "summary": "s", "output_tail": "", "artifact": None}
+    api.store.transition(job_id, final, now=NOW + 1, result=done)
+    before = api.store.get(job_id)
+    response = await cancel(api, job_id)
+    assert response.status_code == 409
+    assert response.json()["type"] == "urn:olist-api:problem:job-already-finished"
+    assert api.store.get(job_id) == before
+    assert api.runner.cancelled == []
+
+
+async def test_only_the_owner_or_an_admin_cancels(api: Api):
+    job_id = (await api.start(client="ops")).json()["id"]
+    other = await cancel(api, job_id, "ops2")
+    assert other.status_code == 403
+    assert other.json()["type"] == "urn:olist-api:problem:not-your-job"
+    job = api.store.get(job_id)
+    assert job is not None
+    assert job.status is JobStatus.queued
+    assert api.runner.cancelled == []
+
+    assert (await cancel(api, job_id, "root")).json()["status"] == "cancelled"
+
+
+async def test_cancel_an_unknown_job_is_404(api: Api):
+    response = await cancel(api, "no-such-job")
+    assert response.status_code == 404
+    assert response.json()["type"].endswith("job-not-found")
+
+
+async def test_a_job_cancelled_while_queued_never_starts(api: Api, monkeypatch: pytest.MonkeyPatch):
+    def refuse(*_: object) -> None:
+        raise AssertionError("a cancelled job must not start a process")
+
+    monkeypatch.setattr(runner_module, "build_command", refuse)
+    job_id = (await api.start()).json()["id"]
+    await cancel(api, job_id)
+    SubprocessRunner(api.store, api.settings, api.clock)._run(job_id)  # pyright: ignore[reportPrivateUsage]
+    job = api.store.get(job_id)
+    assert job is not None
+    assert (job.status, job.attempts) == (JobStatus.cancelled, 0)
+
+
+async def test_a_restart_leaves_a_cancelled_job_alone(api: Api):
+    job_id = (await api.start()).json()["id"]
+    await cancel(api, job_id)
+    api.runner.submitted.clear()
+    async with api.app.router.lifespan_context(api.app):
+        pass
+    assert api.runner.submitted == []
+    job = api.store.get(job_id)
+    assert job is not None
+    assert job.status is JobStatus.cancelled
+
+
+async def test_cancel_kills_the_process_of_a_running_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sleeper = ([sys.executable, "-c", "import time; time.sleep(120)"], Path.cwd(), None)
+    monkeypatch.setattr(runner_module, "build_command", lambda job, settings: sleeper)  # pyright: ignore[reportUnknownLambdaType]
+    settings = Settings(clients=CLIENTS, db_path=tmp_path / "jobs.sqlite3")
+    real = SubprocessRunner(JobStore(settings.db_path), settings)
+    api = Api(tmp_path, runner=real)
+    try:
+        job_id = (await api.start()).json()["id"]
+        process = None
+        for _ in range(200):  # the pool thread starts the process
+            process = real._processes.get(job_id)  # pyright: ignore[reportPrivateUsage]
+            if process is not None:
+                break
+            await asyncio.sleep(0.05)
+        assert process is not None, "the job never started"
+        assert process.poll() is None
+
+        response = await cancel(api, job_id)
+        assert response.json()["status"] == "cancelled"
+        for _ in range(200):
+            if process.poll() is not None:
+                break
+            await asyncio.sleep(0.05)
+        assert process.poll() is not None, "the process is still running after a cancel"
+        # The runner thread ends without turning the cancel into a failure or a retry
+        real.pool.shutdown(wait=True)
+        job = api.store.get(job_id)
+        assert job is not None
+        assert (job.status, job.attempts) == (JobStatus.cancelled, 1)
+        assert job.result is not None
+        assert job.result["summary"] == "cancelled by ops"
+    finally:
+        real.shutdown()
+
+
+def test_a_store_from_before_clients_gets_the_owner_column(tmp_path: Path):
+    path = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(path)
+    db.executescript(
+        """
+        CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, params TEXT NOT NULL, status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, started_at REAL, finished_at REAL, result TEXT);
+        INSERT INTO jobs (id, kind, params, status, created_at) VALUES ('old', 'pipeline', '{}', 'queued', 1.0);
+        """
+    )
+    db.commit()
+    db.close()
+    job = JobStore(path).get("old")
+    assert job is not None
+    assert (job.owner, job.status) == (None, JobStatus.queued)
 
 
 # --- OpenAPI schema -------------------------------------------------------------------------
@@ -377,7 +629,7 @@ def test_the_schema_documents_signing_and_problem_responses():
     }
     assert create["security"] == [{"HMACSignature": []}]
     assert "security" not in schema["paths"]["/healthz"]["get"]
-    assert {TIMESTAMP_HEADER, NONCE_HEADER} <= set(schema["components"]["securitySchemes"]["HMACSignature"]["description"].split())
+    assert {CLIENT_HEADER, TIMESTAMP_HEADER, NONCE_HEADER} <= set(schema["components"]["securitySchemes"]["HMACSignature"]["description"].replace(",", " ").split())
 
 
 @pytest.fixture
@@ -397,9 +649,9 @@ def test_no_change_is_not_breaking(old_schema: dict[str, Any]):
 
 def test_additions_are_not_breaking(old_schema: dict[str, Any]):
     def edit(s: dict[str, Any]) -> None:
-        s["components"]["schemas"]["Job"]["properties"]["owner"] = {"type": "string"}
+        s["components"]["schemas"]["Job"]["properties"]["labels"] = {"type": "string"}
         s["components"]["schemas"]["JobRequest"]["properties"]["note"] = {"type": "string"}
-        s["paths"]["/v1/jobs/{job_id}/cancel"] = {"post": {"responses": {"202": {"description": "ok"}}}}
+        s["paths"]["/v1/jobs/{job_id}/retry"] = {"post": {"responses": {"202": {"description": "ok"}}}}
 
     assert check_openapi.breaking_changes(old_schema, changed(old_schema, edit)) == []
 
@@ -413,7 +665,7 @@ def test_additions_are_not_breaking(old_schema: dict[str, Any]):
         (lambda s: s["components"]["schemas"]["Job"]["properties"]["attempts"].update(type="string"), "type ['integer'] -> ['string']"),
         (lambda s: s["components"]["schemas"]["JobRequest"]["required"].append("until"), "request.until: now required"),
         (lambda s: s["components"]["schemas"]["JobRequest"]["properties"].pop("select"), "request.select: property removed"),
-        (lambda s: s["components"]["schemas"]["JobStatus"]["enum"].append("cancelled"), "enum value(s) added: ['cancelled']"),
+        (lambda s: s["components"]["schemas"]["JobStatus"]["enum"].append("paused"), "enum value(s) added: ['paused']"),
         (lambda s: s["components"]["schemas"]["JobKind"]["enum"].remove("parity"), None),  # response-only: not breaking
         (
             lambda s: s["paths"]["/v1/jobs"]["post"].setdefault("parameters", []).append(
@@ -437,5 +689,5 @@ def test_a_breaking_change_needs_a_new_major_version(old_schema: dict[str, Any])
 
     breaking = changed(old_schema, drop_path)
     assert check_openapi.verdict(old_schema, breaking)[0].startswith("breaking change without a new major version")
-    breaking["info"]["version"] = "2.0.0"
+    breaking["info"]["version"] = "3.0.0"
     assert check_openapi.verdict(old_schema, breaking) == []

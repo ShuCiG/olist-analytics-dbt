@@ -18,6 +18,7 @@ class JobStatus(StrEnum):
     running = "running"
     succeeded = "succeeded"
     failed = "failed"
+    cancelled = "cancelled"
 
 
 class JobRequest(BaseModel):
@@ -58,6 +59,7 @@ class Job(BaseModel):
     id: str
     kind: JobKind
     status: JobStatus
+    owner: str | None = Field(description="id of the client that started the job; empty for jobs from before clients")
     attempts: int = Field(description="how many times the job started running; a failed run is retried")
     created_at: datetime
     started_at: datetime | None = Field(description="start of the latest attempt")
@@ -67,7 +69,7 @@ class Job(BaseModel):
 
 class JobResult(BaseModel):
     job_id: str
-    status: Literal[JobStatus.succeeded, JobStatus.failed]
+    status: Literal[JobStatus.succeeded, JobStatus.failed, JobStatus.cancelled]
     exit_code: int | None
     summary: str
     output_tail: str = Field(description="last lines of the job's output")
