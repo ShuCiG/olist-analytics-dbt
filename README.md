@@ -58,7 +58,7 @@ The reasoning behind each choice is in the [decision log](docs/DECISIONS.md).
   dashboard's KPI tiles equal them. An MCP server lets an agent query them with no way to write SQL or see a person's id: 38 of 40
   evaluation questions right, 0 wrong numbers; alerts and the agent say which states, segments, sellers and product
   categories drove a metric's change. → [Semantic layer](#semantic-layer)
-- **Data quality at every layer.** 278 data tests, 14 unit tests, enforced model contracts, 785 Python tests, 17 injected data defects; known
+- **Data quality at every layer.** 277 data tests, 14 unit tests, enforced model contracts, 861 Python tests, 18 injected data defects; known
   source defects are surfaced as warn tests, not hidden. → [Quality](#data-quality)
 - **Migration parity: legacy T-SQL to Spark.** Four stored procedures on SQL Server 2022 and the same logic in
   PySpark on Delta Lake run on the same raw data, and a runner compares the outputs row by row. A faithful port
@@ -427,6 +427,7 @@ change that removes a reaction fails CI; a control month with no defect must sta
 | Weather feed rate limited | loader (`WeatherError`) | load stops, raw unchanged |
 | FX rates: every source down | loader (`FxError` names each source) | load stops, raw unchanged |
 | Primary holidays source down | fallback source | absorbed, rows tagged `nager` |
+| Order delivered again without its items | incremental `fct_order_items` takes the items of reloaded orders | absorbed, status follows the order |
 | Identical duplicate orders | nothing: the loader's merge collapses them, no harm | absorbed |
 | Late status change of a loaded order | **nothing: known gap** | raw keeps the old status |
 

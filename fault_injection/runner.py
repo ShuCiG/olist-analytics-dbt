@@ -118,6 +118,9 @@ def run_scenario(baseline: Path, work: Path, scenario: Scenario) -> tuple[list[s
 
     dump = corrupted_dump(scenario.corrupt, work / "kaggle")
     loaded = ingest(work, dump, AS_OF_NEW, "--next", outage=scenario.outage)
+    if scenario.then and loaded.returncode == 0:
+        dbt(work, AS_OF_NEW, "build", "--exclude", "package:elementary")
+        loaded = ingest(work, dump, AS_OF_NEW, *scenario.then, outage=scenario.outage)
     if loaded.returncode != 0:
         # The tail of the output goes into the reaction: a failed assertion shows why the loader stopped
         tail = (loaded.stdout[-1500:] + loaded.stderr[-1500:]).strip()

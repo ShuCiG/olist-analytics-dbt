@@ -89,6 +89,10 @@ def late_status_change(rows: Rows) -> None:
     order["order_status"] = "canceled"
 
 
+def order_updated_without_its_items(rows: Rows) -> None:
+    pass  # the dump is clean: the second load (`then`) delivers May's orders again, alone
+
+
 def unknown_status(rows: Rows) -> None:
     for r in of_new_orders(rows, "orders")[:5]:
         r["order_status"] = "refunded"
@@ -142,6 +146,7 @@ class Scenario:
     outage: str = ""  # a REST feed fails (a key of feeds.OUTAGES); the dump stays clean
     forget_next_year_holidays: bool = False  # raw lacks next year's holidays, so the loader asks the feed
     error_text: tuple[str, ...] = ()  # what the loader's output must say when it stops
+    then: tuple[str, ...] = ()  # a second load after a dbt build of the first (loader arguments)
 
     @property
     def name(self) -> str:
@@ -195,6 +200,17 @@ SCENARIOS = [
         "Late status change of a loaded order",
         late_status_change,
         pinned=(f"select order_status from raw.orders where order_id = '{FIRST_ORDER_OF_LOADED_MONTH}'", "delivered"),
+    ),
+    Scenario(
+        "Order delivered again without its items",
+        order_updated_without_its_items,
+        pinned=(
+            "select count(*) from marts.fct_order_items as items "
+            "inner join raw.orders as orders using (order_id) where items.order_status != orders.order_status",
+            0,
+        ),
+        # June, a build (the cursor moves to June's load), then a generated July with May's orders again
+        then=("--next", "--synthetic-every-hours", "0", "--order-updates", "0.2"),
     ),
     Scenario("Unknown order status", unknown_status, ("fail:accepted_values_stg_olist__orders_order_status",)),
     Scenario(

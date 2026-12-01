@@ -267,6 +267,9 @@ class SourceDump:
     def __init__(self, source_dir: Path) -> None:
         self.source_dir = source_dir
         self.synthetic_until: str | None = None
+        # Order-update mode (#141): share of an earlier month's orders delivered again with a
+        # new status, their items not; 0 = off
+        self.order_update_share = 0.0
 
     def header(self, table: str) -> list[str]:
         header = csv_header(self.source_dir / SOURCE_FILES[table])
@@ -319,6 +322,10 @@ class SourceDump:
             parts.append(block.filter(pc.is_in(block["order_id"], value_set=order_ids)))
         return pa.concat_tables(parts) if parts else self.table(name)
 
+    def order_updates(self, month: str) -> pa.Table:
+        """Orders of `month` delivered again with a new status (`order_update_share`), only their rows."""
+        return synthetic.status_updates(self.table("orders"), month, self.order_update_share)
+
     @functools.cache  # noqa: B019 - same as _real
     def _generate(self, until: str) -> dict[str, pa.Table]:
         real = synthetic.Dump({table: self._real(table) for table in synthetic.TABLES})
@@ -357,6 +364,12 @@ def refuse_conflicting_rows(table: pa.Table, primary_key: list[str], file_name: 
     distinct_keys = table.group_by(primary_key).aggregate([]).num_rows
     if distinct_rows > distinct_keys:
         raise ValueError(f"{file_name}: {distinct_rows - distinct_keys} conflicting rows for one {primary_key}")
+
+
+def previous_month(month: str) -> str:
+    """'2018-01' -> '2017-12'."""
+    year, mon = map(int, month.split("-"))
+    return f"{year - (mon == 1):04d}-{(mon - 2) % 12 + 1:02d}"
 
 
 def next_month(month: str) -> str:
@@ -499,12 +512,15 @@ def olist_source(
             write_disposition="replace",
         )
 
+    chunk_start: dict[str, str | None] = {}  # "loaded_until": the cursor this chunk started from
+
     # Evaluated lazily, inside extract: state is read after `refresh` has reset it
     @functools.cache
     def chunk_order_ids() -> pa.ChunkedArray:
         """Order ids with purchase month in (loaded_until, until]; advances the state."""
         state = dlt.current.source_state()
         loaded_until = state.get(STATE_KEY)
+        chunk_start["loaded_until"] = loaded_until
         # Timestamps are ISO strings, so string order = time order
         purchased_at = pc.field("order_purchase_timestamp")
         all_orders = dump.order_keys
@@ -536,6 +552,16 @@ def olist_source(
 
     def order_rows(table_name: str, file_name: str, primary_key: list[str]):
         table = dump.order_rows(table_name, chunk_order_ids())
+        if table_name == "orders" and dump.order_update_share and table.num_rows and chunk_start["loaded_until"]:
+            # Order-update mode: orders of the month before the last loaded one come again, alone
+            # (#141). Not the last loaded month: its items share the cursor's `_loaded_at`, which
+            # the incremental `>=` filter keeps anyway; items loaded one run earlier are the case
+            updated_month = previous_month(chunk_start["loaded_until"])
+            updates = dump.order_updates(updated_month)
+            if len(deleted_customer_ids):
+                updates = updates.filter(~pc.field("customer_id").isin(deleted_customer_ids))
+            log.info(f"Order updates: {updates.num_rows} orders of {updated_month} delivered again")
+            table = pa.concat_tables([table, updates])
         refuse_conflicting_rows(table, primary_key, file_name)
         yield with_loaded_at(with_required(table, primary_key), loaded_at)
 
@@ -1088,6 +1114,14 @@ def run() -> None:
         metavar="N",
         help="the generated feed ends N months after the dump: --next adds nothing past it, --until past it is refused (D116)",
     )
+    parser.add_argument(
+        "--order-updates",
+        type=float,
+        default=0.0,
+        metavar="SHARE",
+        help="test aid (#141): deliver this share of the orders of the month before the last loaded one "
+        "again with status canceled, without their items",
+    )
     args = parser.parse_args()
 
     # OLIST_DUMP_DIR: a scaled dump for the scale test (ingestion/scale_dump.py, #250)
@@ -1105,6 +1139,7 @@ def run() -> None:
     status = None if args.full_refresh else orders_status(pipeline)
     cursor = None if args.full_refresh else restore_cursor(pipeline, status)
     check_synthetic_version(pipeline, cursor, dump.last_real_month)
+    dump.order_update_share = args.order_updates
     dump.synthetic_until = synthetic_until(
         dump.last_real_month,
         cursor,

@@ -31,7 +31,7 @@ uv run python ingestion/pipeline.py   # download Olist (Kaggle, no token needed)
 
 cd transform
 uv run dbt deps
-uv run dbt build                      # seed + 37 models + snapshot + 278 data tests + 30 Elementary tests + 14 unit tests
+uv run dbt build                      # seed + 37 models + snapshot + 277 data tests + 30 Elementary tests + 14 unit tests
 uv run dbt docs generate && uv run dbt docs serve
 cd ..
 uv run pytest                         # Python tests in tests/: pipeline, dbt summary parser, alert decisions (no data needed)

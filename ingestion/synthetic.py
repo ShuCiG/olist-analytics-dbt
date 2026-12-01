@@ -53,6 +53,8 @@ VERSION = 2
 FULL_MONTH_SHARE = 0.1
 # Order count of a generated month: the template's, times a factor in this range
 VOLUME_JITTER = 0.05
+# Status of an order delivered again by the order-update mode (status_updates)
+UPDATED_STATUS = "canceled"
 # Share of a month's sellers replaced by new ones
 NEW_SELLER_SHARE = 0.02
 
@@ -256,6 +258,28 @@ def generate_month(dump: Dump, month: str) -> dict[str, pa.Table]:
     sellers = dump.tables["sellers"].take([dump.seller_row[old] for old in replaced])
     generated["sellers"] = replace_column(sellers, "seller_id", [new_ids[old] for old in replaced])
     return generated
+
+
+def status_updates(orders: pa.Table, month: str, share: float) -> pa.Table:
+    """Orders of `month` as a feed would deliver them again after a status change.
+
+    About `share` of the month's orders that are not canceled yet, each with
+    `order_status` = canceled; every other column as loaded. Only the order row:
+    its items, payments and reviews are not delivered again, so the order gets a new
+    `_loaded_at` and its items keep the old one (the case of #141). Seeded by the
+    month: the same orders on every run.
+    """
+    rows = [
+        i
+        for i, (purchased_at, status) in enumerate(
+            zip(strings(orders["order_purchase_timestamp"]), strings(orders["order_status"]), strict=True)
+        )
+        if purchased_at and purchased_at.startswith(month) and status != UPDATED_STATUS
+    ]
+    rng = random.Random(f"olist-synthetic:status-updates:{month}")
+    picked = sorted(rng.sample(rows, round(share * len(rows))))
+    updated = orders.take(pa.array(picked, pa.int64()))
+    return replace_column(updated, "order_status", [UPDATED_STATUS] * len(picked))
 
 
 def generate(dump: Dump, until: str) -> dict[str, pa.Table]:
