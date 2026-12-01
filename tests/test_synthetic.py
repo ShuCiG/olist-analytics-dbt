@@ -328,3 +328,44 @@ def test_feed_ends_after_max_months(run) -> None:
     assert query(run.db, orphans) == [(0,)]
     with pytest.raises(SystemExit, match="end of the generated feed"):
         run("--until", "2018-09", *flags)
+
+
+def test_status_updates_are_the_month_s_orders_with_a_new_status(dump: synthetic.Dump) -> None:
+    orders = dump.tables["orders"]
+    month = dump.last_month
+    updates = synthetic.status_updates(orders, month, 0.2)
+    in_month = [i for i, t in enumerate(column(orders, "order_purchase_timestamp")) if t.startswith(month)]
+    assert updates.num_rows == round(0.2 * len(in_month))
+    assert set(column(updates, "order_status")) == {synthetic.UPDATED_STATUS}
+    assert set(column(updates, "order_id")) <= set(column(orders, "order_id"))
+    assert all(t.startswith(month) for t in column(updates, "order_purchase_timestamp"))
+    # The same orders on every run; share 0 = none
+    assert column(synthetic.status_updates(orders, month, 0.2), "order_id") == column(updates, "order_id")
+    assert synthetic.status_updates(orders, month, 0).num_rows == 0
+
+
+def test_order_updates_reload_orders_alone(run) -> None:
+    """#141: an order delivered again gets a new `_loaded_at`, its items keep the old one."""
+    run("--until", "2018-04")
+    run("--next")  # May
+    status = run("--next", "--order-updates", "0.5")  # June, with orders of April again
+    assert status["last_order_at"][:7] == "2018-06"
+    changed = query(
+        run.db,
+        """
+        select count(*), count(distinct o._loaded_at) from raw.orders o
+        join raw.order_items i using (order_id)
+        where i._loaded_at != o._loaded_at and o.order_status = 'canceled'
+        """,
+    )
+    assert changed[0][0] > 0 and changed[0][1] == 1
+    # Only April's orders were delivered again: not the month loaded last, not the new one
+    months = query(
+        run.db,
+        """
+        select distinct left(o.order_purchase_timestamp, 7) from raw.orders o
+        join raw.order_items i using (order_id) where i._loaded_at != o._loaded_at
+        """,
+    )
+    assert months == [("2018-04",)]
+    assert pipeline.previous_month("2018-01") == "2017-12" and pipeline.previous_month("2018-05") == "2018-04"
