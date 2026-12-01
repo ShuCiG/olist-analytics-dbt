@@ -45,6 +45,8 @@ DEFAULT_RECIPIENTS = "data-team@olist.local"  # caught by Mailpit
 STALE_AFTER_VAR = "olist_stale_after_hours"
 DEFAULT_STALE_AFTER_HOURS = 24
 REMINDED_AT_VAR = "olist_stale_reminded_at_{warehouse}"
+# Durations (s) of the last runs, per warehouse and kind (dbt built / idle): the duration SLO (#341)
+DURATIONS_VAR = "olist_run_seconds_{warehouse}_{kind}"
 # Built by airflow-init (`dbt parse`): test descriptions for the emails
 DBT_MANIFEST = "/opt/project/transform/target_airflow/manifest.json"
 
@@ -99,18 +101,27 @@ def report(ti, dag_run, warehouse: str) -> dict[str, object]:
     reminded_var = REMINDED_AT_VAR.format(warehouse=warehouse)
     reminded_at = Variable.get(reminded_var, default=None)
     now = datetime.now(UTC)
+    built = bool(ti.xcom_pull(task_ids="has_new_orders"))
+    # An idle run (nothing to build, ~2 min) and a full one (~12 min) are compared with their own kind
+    durations_var = DURATIONS_VAR.format(warehouse=warehouse, kind="built" if built else "idle")
+    history = [float(x) for x in json.loads(Variable.get(durations_var, default="[]"))]
+    elapsed_s = (now - dag_run.start_date).total_seconds()
     email, age_h = airflow_emails.report_email(
         warehouse=warehouse,
         run_id=dag_run.run_id,
         status=json.loads(ti.xcom_pull(task_ids="dlt_ingest")),
-        dbt_built=bool(ti.xcom_pull(task_ids="has_new_orders")),
+        dbt_built=built,
         now=now,
         stale_after=float(Variable.get(STALE_AFTER_VAR, default=DEFAULT_STALE_AFTER_HOURS)),
         log_dir=_log_dir(),
         manifest=DBT_MANIFEST,
         reminded_at=datetime.fromisoformat(reminded_at) if reminded_at else None,
         drivers=_drivers(ti.xcom_pull(task_ids="metric_drivers")),
+        elapsed_s=elapsed_s,
+        typical_s=airflow_emails.typical_seconds(history),
     )
+    history = [*history, round(elapsed_s)][-airflow_emails.KEEP_RUNS :]
+    Variable.set(durations_var, json.dumps(history), description="Last run durations in s (olist_alerts.report)")
     if email:
         _send(email)
         if email.kind == "STALE":

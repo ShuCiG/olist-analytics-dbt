@@ -137,6 +137,41 @@ def test_rebuild_without_new_orders_is_ok(tmp_path: Path, manifest: Path) -> Non
     assert "no new orders for 30 h" in email.html
 
 
+def test_typical_seconds_needs_enough_runs() -> None:
+    assert airflow_emails.typical_seconds([100, 120, 140, 160]) is None
+    assert airflow_emails.typical_seconds([100, 120, 140, 160, 900]) == 140
+
+
+@pytest.mark.parametrize(
+    ("elapsed_s", "typical_s", "expected"),
+    [(300, 150, False), (301, 150, True), (1000, None, False)],
+)
+def test_is_slow_is_over_twice_the_median(elapsed_s: float, typical_s: float | None, expected: bool) -> None:
+    assert airflow_emails.is_slow(elapsed_s, typical_s) is expected
+
+
+def test_slow_run_is_flagged_in_the_ok_email(tmp_path: Path, manifest: Path) -> None:
+    write_log(tmp_path / "logs", PRODUCER, 1, DBT_OK_WITH_WARNINGS)
+    email, _ = airflow_emails.report_email(
+        "duckdb", RUN, status(loaded=5, hours_ago=0.05), True, NOW, stale_after=24,
+        log_dir=tmp_path / "logs", manifest=manifest, elapsed_s=1500, typical_s=600,
+    )  # fmt: skip
+    assert email is not None
+    assert "slow run (25.0 min vs median 10.0 min)" in email.subject
+    assert "25.0 min (median of earlier runs 10.0 min)" in email.html
+    assert "more than 2x the median" in email.html
+
+
+def test_normal_duration_is_shown_without_a_flag(tmp_path: Path, manifest: Path) -> None:
+    write_log(tmp_path / "logs", PRODUCER, 1, DBT_OK_WITH_WARNINGS)
+    email, _ = airflow_emails.report_email(
+        "duckdb", RUN, status(loaded=5, hours_ago=0.05), True, NOW, stale_after=24,
+        log_dir=tmp_path / "logs", manifest=manifest, elapsed_s=700, typical_s=600,
+    )  # fmt: skip
+    assert email is not None and "slow run" not in email.subject
+    assert "11.7 min (median of earlier runs 10.0 min)" in email.html
+
+
 def test_nothing_new_and_fresh_sends_nothing(tmp_path: Path, manifest: Path) -> None:
     email, _ = report(tmp_path, manifest, status(loaded=0, hours_ago=3), dbt_built=False)
     assert email is None
