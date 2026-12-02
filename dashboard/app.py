@@ -11,6 +11,7 @@ pages = [
     st.Page("views/customers.py", title="Customers & sellers", icon=":material/storefront:"),
     st.Page("views/cohorts.py", title="Cohorts & retention", icon=":material/group_add:"),
     st.Page("views/reviews.py", title="What customers write", icon=":material/reviews:"),
+    st.Page("views/platform.py", title="Run time trend", icon=":material/timer:"),
 ]
 # The cost mart (D71) and the BigQuery ML marts (D96) exist on BigQuery only
 if warehouse.BACKEND == "bigquery":

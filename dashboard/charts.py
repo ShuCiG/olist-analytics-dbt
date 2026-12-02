@@ -31,13 +31,22 @@ def _show(chart: alt.Chart | alt.LayerChart | alt.FacetChart, height: int) -> No
     st.altair_chart(chart.properties(height=height), width="stretch")
 
 
-def line(df: pd.DataFrame, y: str, title: str, fmt: str, height: int = 260) -> None:
-    """Single-series monthly line (`month` column on x) with hover points."""
+def line(
+    df: pd.DataFrame,
+    y: str,
+    title: str,
+    fmt: str,
+    height: int = 260,
+    x: str = "month",
+    x_fmt: str = "%b %Y",
+    tip_fmt: str = "%B %Y",
+) -> None:
+    """Single-series line (`month` column on x unless `x` says otherwise) with hover points."""
     base = alt.Chart(df).encode(
-        x=alt.X("month:T", title=None, axis=alt.Axis(format="%b %Y", grid=False)),
+        x=alt.X(f"{x}:T", title=None, axis=alt.Axis(format=x_fmt, grid=False)),
         y=alt.Y(f"{y}:Q", title=title, axis=alt.Axis(format=fmt)),
     )
-    hover = alt.selection_point(fields=["month"], nearest=True, on="pointerover", empty=False)
+    hover = alt.selection_point(fields=[x], nearest=True, on="pointerover", empty=False)
     color = series_colors()[0]
     chart = alt.layer(
         base.mark_line(color=color, strokeWidth=2),
@@ -45,7 +54,7 @@ def line(df: pd.DataFrame, y: str, title: str, fmt: str, height: int = 260) -> N
         .encode(
             opacity=alt.condition(hover, alt.value(1), alt.value(0)),
             tooltip=[
-                alt.Tooltip("month:T", title="Month", format="%B %Y"),
+                alt.Tooltip(f"{x}:T", title="Date" if x != "month" else "Month", format=tip_fmt),
                 alt.Tooltip(f"{y}:Q", title=title, format=fmt),
             ],
         )
