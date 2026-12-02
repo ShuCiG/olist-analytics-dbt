@@ -138,7 +138,79 @@ models:
               arguments:
                 min_value: 1
 
+  - name: fct_run_duration_daily
+    description: >
+      How long the `dbt build` runs of a day took, from Elementary's run history
+      (#342): one row per day (UTC) with the number of builds, the mean and the
+      longest wall time. A build's wall time runs from the first node's compile start
+      to the last node's execution end. Shows the trend as the generated feed grows
+      (D116); BigQuery bytes billed per day come from `fct_dbt_job_costs`. Rebuilt in
+      full on every prod deploy.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: run_date
+        description: Day (UTC) the builds started. Primary key.
+        data_type: date
+        constraints:
+          - type: not_null
+          - type: primary_key
+            warn_unenforced: false
+        data_tests: [unique, not_null]
+      - name: runs
+        description: Builds that started that day and left timed results.
+        data_type: bigint
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+      - name: avg_run_seconds
+        description: Mean wall time of those builds, in seconds.
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: max_run_seconds
+        description: Longest wall time of those builds, in seconds.
+        data_type: bigint
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
 unit_tests:
+  - name: test_fct_run_duration_daily
+    model: fct_run_duration_daily
+    description: >
+      Wall time = first compile start to last execution end over a build's nodes;
+      only builds count (a test run is ignored); a build without timed results is no
+      run; the day is the day the build started.
+    given:
+      - input: ref('elementary', 'dbt_invocations')
+        rows:
+          - {invocation_id: b1, command: build}
+          - {invocation_id: b2, command: build}
+          - {invocation_id: b3, command: build}
+          - {invocation_id: b4, command: build}
+          - {invocation_id: t1, command: test}
+      - input: ref('elementary', 'dbt_run_results')
+        rows:
+          - {invocation_id: b1, compile_started_at: '2026-01-05T10:00:00.000000Z', execute_completed_at: '2026-01-05T10:00:30.000000Z'}
+          - {invocation_id: b1, compile_started_at: '2026-01-05T10:00:10.000000Z', execute_completed_at: '2026-01-05T10:01:00.000000Z'}
+          - {invocation_id: b2, compile_started_at: '2026-01-05T12:00:00.000000Z', execute_completed_at: '2026-01-05T12:03:00.000000Z'}
+          - {invocation_id: b3, compile_started_at: '2026-01-06T09:00:00.000000Z', execute_completed_at: '2026-01-06T09:02:00.000000Z'}
+          - {invocation_id: b4, compile_started_at: null, execute_completed_at: null}
+          - {invocation_id: t1, compile_started_at: '2026-01-06T11:00:00.000000Z', execute_completed_at: '2026-01-06T11:09:00.000000Z'}
+    expect:
+      rows:
+        - {run_date: 2026-01-05, runs: 2, avg_run_seconds: 120, max_run_seconds: 180}
+        - {run_date: 2026-01-06, runs: 1, avg_run_seconds: 120, max_run_seconds: 120}
+
   - name: test_fct_slo_daily_quality
     model: fct_slo_daily
     description: >
