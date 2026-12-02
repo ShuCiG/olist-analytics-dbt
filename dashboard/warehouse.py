@@ -69,6 +69,14 @@ def costs_table() -> str:
     return f"`{GCP_PROJECT}.{COSTS_DATASET}.fct_dbt_job_costs`"
 
 
+def run_duration_table() -> str:
+    """The run time mart (#342): prod `marts` on BigQuery (setting `COSTS_DATASET`), because
+    the Airflow replay does not build it (idle runs skip dbt); `MARTS_DATASET` on DuckDB."""
+    if BACKEND == "bigquery":
+        return f"`{GCP_PROJECT}.{COSTS_DATASET}.fct_run_duration_daily`"
+    return table("fct_run_duration_daily")
+
+
 def ml_table(name: str) -> str:
     """A BigQuery ML mart (dataset `ML_DATASET`); no DuckDB twin."""
     return f"`{GCP_PROJECT}.{ML_DATASET}.{name}`"

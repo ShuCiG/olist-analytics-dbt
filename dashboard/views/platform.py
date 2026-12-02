@@ -13,14 +13,15 @@ st.caption(
     f"How long the daily `dbt build` runs took over the last {DAYS} days, from Elementary's "
     "run history (`fct_run_duration_daily`): first node's compile start to last node's end. "
     "The generated feed grows by thousands of orders a day (D116), so a rising line is the "
-    "early warning before a timeout or a quota hits. The purchase dates in the sidebar "
-    "don't apply here."
+    "early warning before a timeout or a quota hits. On BigQuery these are the builds of "
+    "the prod deploys (the Airflow replay does not build this table). The purchase dates "
+    "in the sidebar don't apply here."
 )
 
 since = dt.date.today() - dt.timedelta(days=DAYS)
 runs = query(f"""
     select run_date, runs, avg_run_seconds, max_run_seconds
-    from {warehouse.table("fct_run_duration_daily")}
+    from {warehouse.run_duration_table()}
     where run_date >= date '{since.isoformat()}'
     order by run_date
 """)
