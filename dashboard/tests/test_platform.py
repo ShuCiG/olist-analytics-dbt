@@ -23,6 +23,7 @@ def fake_query(builds: int):
     def query(sql: str) -> pd.DataFrame:
         if "fct_run_duration_daily" in sql:
             assert "run_date >= date '" in sql  # a literal date: runs on DuckDB and BigQuery
+            assert warehouse.run_duration_table() in sql
             if not builds:
                 return pd.DataFrame({"run_date": [], "runs": [], "avg_run_seconds": [], "max_run_seconds": []})
             return pd.DataFrame({
@@ -55,6 +56,17 @@ def test_trend_page_renders(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_trend_page_adds_bytes_on_bigquery(monkeypatch: pytest.MonkeyPatch) -> None:
     at = run_page(monkeypatch, builds=3, backend="bigquery")
     assert "BigQuery bytes billed per day" in [s.value for s in at.subheader]
+
+
+def test_run_duration_mart_comes_from_prod_marts_on_bigquery(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The live app reads the Airflow feed (`airflow_marts`), which never gets this mart (#421)
+    monkeypatch.setattr(warehouse, "BACKEND", "bigquery")
+    monkeypatch.setattr(warehouse, "MARTS_DATASET", "airflow_marts")
+    monkeypatch.setattr(warehouse, "COSTS_DATASET", "marts")
+    assert warehouse.run_duration_table().endswith(".marts.fct_run_duration_daily`")
+    monkeypatch.setattr(warehouse, "BACKEND", "duckdb")
+    monkeypatch.setattr(warehouse, "MARTS_DATASET", "marts")
+    assert warehouse.run_duration_table() == "marts.fct_run_duration_daily"
 
 
 def test_trend_page_before_the_first_build(monkeypatch: pytest.MonkeyPatch) -> None:
