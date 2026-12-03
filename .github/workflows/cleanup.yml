@@ -17,6 +17,10 @@ on:
         description: "Drop the datasets (unticked: list only)"
         type: boolean
         default: false
+      probe:
+        description: "Only check that IAM refuses a dataset outside the prefixes (deletes two names that do not exist)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -62,8 +66,11 @@ jobs:
       - name: List and drop
         env:
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          PROBE: ${{ inputs.probe }}
         run: |
-          if [ "$APPLY" = "true" ]; then
+          if [ "$PROBE" = "true" ]; then
+            uv run python .github/scripts/drop_temp_datasets.py --probe-refusal
+          elif [ "$APPLY" = "true" ]; then
             uv run python .github/scripts/drop_temp_datasets.py --apply
           else
             uv run python .github/scripts/drop_temp_datasets.py

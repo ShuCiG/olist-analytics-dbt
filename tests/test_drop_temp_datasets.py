@@ -103,3 +103,16 @@ def test_rules_stay_inside_the_terraform_prefixes() -> None:
         assert any(p.match(name) for p, _ in cleanup.RULES)
     for prefix in ('"dr"', '"scale"', '"ci_pr_"'):
         assert prefix in tf
+
+
+def test_probe_names_sit_on_the_right_side_of_the_prefixes() -> None:
+    assert cleanup.PROBE_INSIDE.startswith("dr")
+    assert not any(cleanup.PROBE_OUTSIDE.startswith(prefix) for prefix in ("dr", "scale", "ci_pr_"))
+
+
+@pytest.mark.parametrize(
+    ("inside", "outside", "proven"),
+    [(404, 403, True), (404, 404, False), (404, 200, False), (403, 403, False), (0, 403, False)],
+)
+def test_probe_verdict_needs_404_inside_and_403_outside(inside: int, outside: int, proven: bool) -> None:
+    assert cleanup.probe_verdict(inside, outside)[0] is proven

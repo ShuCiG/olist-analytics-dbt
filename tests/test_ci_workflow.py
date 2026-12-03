@@ -527,6 +527,7 @@ def test_cleanup_runs_as_the_janitor_from_main_only() -> None:
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "cleanup.yml").read_text(encoding="utf-8"))
     assert set(workflow[True]) == {"schedule", "workflow_dispatch"}
     assert workflow[True]["workflow_dispatch"]["inputs"]["apply"]["default"] is False
+    assert workflow[True]["workflow_dispatch"]["inputs"]["probe"]["default"] is False
     jobs = workflow["jobs"]
     job = jobs["drop-datasets"]
     assert job["environment"] == "janitor"
@@ -547,6 +548,9 @@ def test_cleanup_runs_as_the_janitor_from_main_only() -> None:
     # A manual run drops only when asked; the schedule always drops
     run = next(s for s in job["steps"] if s.get("name") == "List and drop")
     assert run["env"]["APPLY"] == "${{ github.event_name == 'schedule' || inputs.apply }}"
+    # The probe only runs when asked by hand, and goes first so it never drops anything
+    assert run["env"]["PROBE"] == "${{ inputs.probe }}"
+    assert run["run"].index("--probe-refusal") < run["run"].index("--apply")
     assert set(jobs["notify-failure"]["needs"]) == set(jobs) - {"notify-failure"}
 
 
