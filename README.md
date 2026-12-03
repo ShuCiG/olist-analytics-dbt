@@ -55,10 +55,10 @@ The reasoning behind each choice is in the [decision log](docs/DECISIONS.md).
   dbt partial parse cut a run from ~29 to under 3 minutes; OK / STALE / FAILED / SCHEMA emails explain data-quality findings in business words.
   → [Orchestration](#orchestration-and-alerts)
 - **Semantic layer.** 34 business metrics defined once in MetricFlow, queried on either warehouse; a test proves the
-  dashboard's KPI tiles equal them. An MCP server lets an agent query them with no way to write SQL or see a person's id: 38 of 40
+  dashboard's KPI tiles equal them. An MCP server lets an agent query them with no way to write SQL or see a person's id: 38 of 41
   evaluation questions right, 0 wrong numbers; alerts and the agent say which states, segments, sellers and product
   categories drove a metric's change. → [Semantic layer](#semantic-layer)
-- **Data quality at every layer.** 277 data tests, 14 unit tests, enforced model contracts, 861 Python tests, 18 injected data defects; known
+- **Data quality at every layer.** 285 data tests, 15 unit tests, enforced model contracts, 869 Python tests, 22 injected data defects; known
   source defects are surfaced as warn tests, not hidden. → [Quality](#data-quality)
 - **Migration parity: legacy T-SQL to Spark.** Four stored procedures on SQL Server 2022 and the same logic in
   PySpark on Delta Lake run on the same raw data, and a runner compares the outputs row by row. A faithful port
@@ -108,7 +108,7 @@ flowchart LR
     fc --> raw
 
     subgraph product[Data product olist-commerce · Product Owner]
-        raw[raw<br/>12 tables] --> staging[staging<br/>12 views] --> intermediate[intermediate<br/>7 views] --> marts[marts<br/>star schema]
+        raw[raw<br/>12 tables] --> staging[staging<br/>12 views] --> intermediate[intermediate<br/>8 views] --> marts[marts<br/>star schema]
         marts --> metrics[semantic layer<br/>34 metrics]
         raw --> snap[snapshot<br/>SCD2 sellers] --> marts
     end
@@ -147,10 +147,11 @@ channel, what it is for and its limits, and its ports. Every port with data is b
 |---|---|---|---|
 | Input | `olist-raw` | [`olist-raw.odcs.yaml`](data-product/contracts/olist-raw.odcs.yaml) | what the product expects from its source: 8 tables, keys, allowed values, freshness |
 | Input | `review-labels` | [`review-labels.odcs.yaml`](data-product/contracts/review-labels.odcs.yaml) | the LLM labels of the review texts: one per review id, allowed sentiments and topics |
-| Output | `marts` | [`olist-marts.odcs.yaml`](data-product/contracts/olist-marts.odcs.yaml) | what it promises: 9 marts column for column, primary and foreign keys, value and SQL rules, freshness SLA, classification of person-related columns; servers local DuckDB, BigQuery prod, BigQuery live, Databricks CI |
+| Input | `brasilapi-holidays`, `openmeteo-weather`, `bcb-fx-rates` | [`contracts/`](data-product/contracts/) | the three REST feeds: national holidays, daily weather by state, daily BRL per USD rate |
+| Output | `marts` | [`olist-marts.odcs.yaml`](data-product/contracts/olist-marts.odcs.yaml) | what it promises: 12 marts column for column, primary and foreign keys, value and SQL rules, freshness SLA, classification of person-related columns; servers local DuckDB, BigQuery prod, BigQuery live, Databricks CI |
 | Output | `marts` (delivery channel) | [`analytics_hub.tf`](infra/analytics_hub.tf) | the same marts as a BigQuery sharing (Analytics Hub) listing: a subscriber links the dataset into their own project, no copy, their queries are billed to them; person columns stay behind policy tags |
 | Output | `metrics` | [semantic models](transform/models/marts/_marts__models.yml) | KPI definitions (no ODCS: it describes tables, not metrics) |
-| Consumer | dashboard | [`olist-dashboard.yaml`](data-product/consumers/olist-dashboard.yaml) | data usage agreement: purpose, port, pinned contract version, the 54 columns and 13 metrics it relies on |
+| Consumer | dashboard | [`olist-dashboard.yaml`](data-product/consumers/olist-dashboard.yaml) | data usage agreement: purpose, port, pinned contract version, the 64 columns and 13 metrics it relies on |
 
 **dbt is the implementation, the contract is the promise, and CI holds them together:**
 
@@ -182,11 +183,15 @@ erDiagram
     fct_shipments }o--|| fct_orders : order_id
     fct_shipments }o--|| dim_sellers : seller_id
     fct_review_topics |o--|| fct_orders : order_id
+    fct_order_payments }o--|| fct_orders : order_id
+    fct_order_weather |o--|| fct_orders : order_id
+    fct_order_fx |o--|| fct_orders : order_id
+    fct_order_fx }o--|| fct_fx_rates_daily : rate_date_used
 ```
 
 | Model | Grain | Notes |
 |---|---|---|
-| `fct_orders` | order | item, payment, delivery and review measures. Accumulating snapshot: one timestamp per milestone (purchase → approval → carrier → delivery → review survey → answer), the lag between each pair and `order_stage`, the furthest reached. Versioned: v2 (latest, table `fct_orders`); v1 dropped after its deprecation date |
+| `fct_orders` | order | item, payment, delivery and review measures. Accumulating snapshot: one timestamp per milestone (purchase → approval → carrier → delivery → review survey → answer), the lag between each pair and `order_stage`, the furthest reached. Was versioned for one breaking change ([Governance](#governance)) |
 | `fct_order_payments` | payment | one row per payment of an order (an order can mix card, boleto and vouchers): payment type, installments, paid value; semantic model `payments` ([D113](docs/DECISIONS.md)) |
 | `fct_order_items` | order line | incremental (merge on `_loaded_at`; monthly partitions on BigQuery, liquid clustering on Databricks; on BigQuery the cursor is read first so the run scans only raw partitions loaded since it); reconciles exactly with `fct_orders.order_amount` |
 | `dim_customers` | **person** (`customer_unique_id`) | Olist issues a new `customer_id` per order. Location from the latest order; lifetime value (revenue of the person) and repeat flag |
@@ -198,18 +203,22 @@ erDiagram
 | `fct_shipments` | order × seller | a seller's items in an order: seller (as of the purchase) and customer states, distance between their zip centroids (cross-engine haversine macro, same values on all four engines), delivery days and lateness; the dashboard shows delivery by distance band and the slowest routes ([D93](docs/DECISIONS.md#d93--2026-11-02--seller-to-customer-distance-cross-engine-haversine-fct_shipments)) |
 | `fct_review_topics` | order with a labelled review | sentiment, topic and English translation of the review text (LLM labels, [D92](docs/DECISIONS.md#d92--2026-11-02--review-texts-labelled-by-an-llm-topics-and-sentiment-mart)), next to the order's state, main category and delivery outcome |
 | `dim_customer_rfm` | person | RFM segments (recency / frequency / monetary scores, 7 named segments); the one **dbt Python model**: pandas, run as a serverless job on Databricks and in-process on DuckDB, disabled on BigQuery (Dataproc cost) ([D81](docs/DECISIONS.md)); same rows on both engines |
+| `fct_order_weather` | order | delivery against the weather of the customer's state (its capital, Open-Meteo) on the purchase and delivery days |
+| `fct_fx_rates_daily` | day | BRL per USD (Banco Central do Brasil PTAX, ECB as fallback), weekends and bank holidays carry the last rate forward |
+| `fct_order_fx` | order | order and paid amounts in USD at the rate of the purchase day |
+| `fct_run_duration_daily`, `fct_slo_daily` | day | platform marts from Elementary's run history: `dbt build` wall time, service level events |
 | `dim_date` | day | `dbt_date` calendar, 2016–2019; time spine of the semantic layer |
 | `fct_dbt_job_costs` | BigQuery job | platform mart, BigQuery prod only: every job dbt ran, from `INFORMATION_SCHEMA.JOBS` with its node labels ([below](#dashboard)) |
 | `fct_sales_forecast`, `fct_repeat_purchase_scores`, `fct_ml_model_metrics` | week × series, person, metric | **BigQuery ML** in dbt, BigQuery only: three models trained by a custom materialization (`bqml_model`), ARIMA_PLUS sales forecast with a 13-week backtest and a repeat-purchase logistic regression; these tables read them with `ML.FORECAST`, `ML.PREDICT`, `ML.EVALUATE` ([D96](docs/DECISIONS.md)) |
 
-Layers: **staging** (8 Olist views, 1:1 with sources: types, names; raw is loaded as all strings so casting is visible
-and tested), **intermediate** (6 views: pivots, rollups, dedup, the one orders ⨝ customers join), **marts** (tables
+Layers: **staging** (12 views, 1:1 with sources: 8 Olist tables, review labels, holidays, weather, exchange rates; types, names; raw is loaded as all strings so casting is visible
+and tested), **intermediate** (8 views: pivots, rollups, dedup, the one orders ⨝ customers join), **marts** (tables
 with enforced contracts). Cross-database macros (`dbt.type_timestamp()`, `dbt.datediff`, ...), `to_money()` and `to_float()`
 via `adapter.dispatch` (`numeric(18, 2)` on DuckDB, Databricks and Snowflake, `NUMERIC` on BigQuery; an 8-byte double everywhere,
 where `dbt.type_float()` is 4 bytes on DuckDB and Databricks) keep one codebase for all four engines.
 
 <details>
-<summary>Lineage graph</summary>
+<summary>Lineage graph of the order core (the full graph, feeds included, is in the <a href="https://shucig.github.io/olist-analytics-dbt/">dbt docs</a>)</summary>
 
 ```mermaid
 flowchart LR
@@ -369,21 +378,21 @@ flowchart LR
 
 | Check | What | Where |
 |---|---|---|
-| **221 dbt data tests** | keys, relationships, accepted values, ranges, composite keys, row-count parity, non-overlapping SCD2 ranges, chronology (custom generic test `is_not_before`), 5 singular tests (one checks the distance formula on known city pairs); 9 more on the cost mart in prod, 38 on the BigQuery ML models | every `dbt build` |
-| **13 dbt unit tests** | transformation logic on hand-made fixtures: payment pivot, lateness rules, lifetime value, latest location, the incremental filter, SCD2 validity ranges, the point-in-time seller join, cohort months and retention, shipments and distance bands, order stages and stage lags, SLO event counts | every `dbt build` |
+| **285 dbt data tests** | keys, relationships, accepted values, ranges, composite keys, row-count parity, non-overlapping SCD2 ranges, chronology (custom generic test `is_not_before`), 8 singular tests (one checks the distance formula on known city pairs); the count is the DuckDB build's, the cost mart and the BigQuery ML models have their own tests on BigQuery | every `dbt build` |
+| **15 dbt unit tests** | transformation logic on hand-made fixtures: payment pivot, lateness rules, lifetime value, latest location, the incremental filter, SCD2 validity ranges, the point-in-time seller join, cohort months and retention, shipments and distance bands, order stages and stage lags, SLO event counts | every `dbt build` |
 | **Model contracts** | every mart column declared with its type; the build fails if the SQL returns anything else | marts |
 | **Data contracts** | 708 checks of the input and output promises on the data | CI, after ingest and build |
 | **Source freshness** | `_loaded_at` of the raw tables (warn after a day) | CI, CD, every Airflow run |
 | **13 observability tests** | anomalies over time and source schema changes (Elementary, [below](#data-observability)) | every `dbt build` |
-| **Fault injection** | 21 defects injected into a fake feed, the expected reaction of each checked ([below](#fault-injection)) | CI, every PR with code |
+| **Fault injection** | 22 defects injected into a fake feed, the expected reaction of each checked ([below](#fault-injection)) | CI, every PR with code |
 | **T-SQL to Spark parity** | 4 legacy procedures on SQL Server 2022 vs a PySpark/Delta port on the same data, 8 documented semantic differences ([`docs/tsql-spark-differences.md`](docs/tsql-spark-differences.md)) | CI, every PR with code |
-| **785 Python tests** | dlt pipeline end to end on a fake dump, generated months after the dump, review label files and the API labelling path, alert decisions, dbt summary parser, CI workflow and Terraform guards, Databricks warehouse probe, IAM drift and key age logic, supply-chain pins, PR comment rendering (cost, data diff), column impact, dashboard pages, KPI = metric, dashboard SQL = usage agreement, data product consistency, the MCP server's refusals and answers, metric-change decomposition, SLO budget and burn rate | CI |
+| **869 Python tests** | dlt pipeline end to end on a fake dump, generated months after the dump, review label files and the API labelling path, alert decisions, dbt summary parser, CI workflow and Terraform guards, Databricks warehouse probe, IAM drift and key age logic, supply-chain pins, PR comment rendering (cost, data diff), column impact, dashboard pages, KPI = metric, dashboard SQL = usage agreement, data product consistency, the MCP server's refusals and answers, metric-change decomposition, SLO budget and burn rate | CI |
 
 Known defects in the source data are **surfaced as `warn` tests, not hidden**, each with a business description
 that the alert emails quote:
 
 <details>
-<summary>Source data findings (7 warn tests)</summary>
+<summary>Source data findings (warn tests)</summary>
 
 | Finding | Handling |
 |---|---|
@@ -394,6 +403,8 @@ that the alert emails quote:
 | 2 product categories have no English translation | `coalesce` fallback to the Portuguese name |
 | 1,359 orders handed to the carrier before payment approval (166 before purchase) | `is_not_before`, `severity: warn` |
 | 23 orders delivered to the customer before carrier pickup | `is_not_before`, `severity: warn` |
+| 61 orders with a review survey dated before the purchase day | custom range check, `severity: warn` |
+| a handful of shipments over 5,000 km: zip centroids outside Brazil | range test on `fct_shipments.distance_km`, `severity: warn` |
 
 </details>
 
@@ -620,7 +631,7 @@ one graph per warehouse from the dlt load through the raw tables and one job per
 column-level lineage (`fct_orders.order_amount` ← `int_order_items_aggregated_to_orders` ← `stg_olist__order_items.price`,
 `freight_value` ← raw). Cosmos' events lump the whole build into one job, and OpenLineage's SQL parser stops at dbt's
 `select *` import CTEs (2 of 25 models traced when measured); the DAG re-sends Cosmos' per-model events and traces columns with
-sqlglot, parents first (30 of 30 SQL models, [D87](docs/DECISIONS.md)). The graph ends at the dashboard: the dbt
+sqlglot, parents first (all 30 SQL models of that time, [D87](docs/DECISIONS.md)). The graph ends at the dashboard: the dbt
 exposure becomes a job reading the marts it depends on ([D88](docs/DECISIONS.md)). A failed build shows the failed model
 as FAILED next to the ones built before it ([D89](docs/DECISIONS.md)).
 
@@ -812,14 +823,12 @@ of query engine from public CDNs, cached afterwards ([D102](docs/DECISIONS.md)).
 [Olist on Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce),
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); the aggregates are shared under the same licence.
 
-The full app runs on Streamlit:
-
-Five pages over the marts (sales, delivery & reviews, customers & sellers, cohorts & retention, what customers write), a shared date filter, and a sidebar
+The full app runs on Streamlit. Six pages (sales, delivery & reviews, customers & sellers, cohorts & retention, what customers write, run time trend), a shared date filter, and a sidebar
 showing how fresh the data is. It runs on DuckDB or BigQuery with the same SQL, and the deployed app reads the
 Airflow-fed marts with a service account that can only read `marts` and `airflow_marts`. Declared in dbt as an
 exposure, so it appears in the lineage.
 
-On BigQuery a sixth page shows what dbt itself costs: every query dbt sends carries job labels (target, node type,
+On BigQuery one more page shows what dbt itself costs: every query dbt sends carries job labels (target, node type,
 package, node name), and each prod deploy turns BigQuery's job history into `fct_dbt_job_costs`, one row per job, for
 prod deploys, the Airflow replay and PR CI. The page lists bytes billed per target, the most expensive nodes (queries
 outside a node split into Elementary's uploads and dbt's own, [D76](docs/DECISIONS.md)) and the latest deploys. Only the prod writer can read the job history, through a custom role with that one permission
@@ -837,9 +846,15 @@ Another BigQuery-only page shows the BigQuery ML models: the revenue forecast ag
 
 ![Cohorts & retention](docs/images/dashboard-cohorts.png)
 
+The run time page reads `fct_run_duration_daily`: how long the `dbt build` runs of each day took, and the BigQuery bytes billed that day ([D146](docs/DECISIONS.md)).
+
+![Run time trend](docs/images/dashboard-runtime.png)
+
 ![dbt cost on BigQuery](docs/images/dashboard-costs.png)
 
 ![Forecasts & repeat buyers on BigQuery ML](docs/images/dashboard-ml.png)
+
+*Screenshots: 2026-12-03, the app on the Airflow-fed BigQuery marts, generated months off.*
 
 ## Quickstart
 
@@ -869,6 +884,7 @@ More — month-by-month loads, the SCD2 demo, data contract and metric queries, 
 ├── airflow/                     # Docker Compose, Dockerfile, DAG factory (Cosmos)
 ├── dashboard/                   # Streamlit app + tests (pages, KPI = metric, SQL = agreement), static_site/ for Pages
 ├── alerting/                    # alert emails shared by Airflow and CI
+├── observability/               # structlog JSON logs, OpenTelemetry spans, trace on the status page
 ├── lineage/                     # column lineage (sqlglot), exposure jobs for the OpenLineage events, PR column impact
 ├── fault_injection/             # corrupted dumps through loader and dbt: which defects the checks catch
 ├── api/                         # FastAPI job-control service: HMAC-signed requests, idempotency keys, job state machine, OpenAPI checked in CI
@@ -938,6 +954,6 @@ Options that were tried or priced, then left out:
 
 ## Next
 
-Planned work is tracked as [issues](https://github.com/ShuCiG/olist-analytics-dbt/issues) on a public [roadmap board](https://github.com/users/ShuCiG/projects/2) (Todo / In progress / Done); PRs close them with `Closes #N`. Open, among others: dropping `fct_orders` v1 after its deprecation date (2026-11-04, #66), and rotating the Databricks CI secret before it expires (2027-04-19, #91).
+Planned work is tracked as [issues](https://github.com/ShuCiG/olist-analytics-dbt/issues) on a public [roadmap board](https://github.com/users/ShuCiG/projects/2) (Todo / In progress / Done); PRs close them with `Closes #N`. Open, among others: an identity provider for the Trino lakehouse (#436), accounts and key rotation for the job-control API (#435), an alert on the run time curve (#432), the full switch to dbt v2, blocked upstream (#180), and rotating the Databricks CI secret before it expires (2027-04-19, #91).
 
 The history of the project and the reasoning behind each choice: [docs/DECISIONS.md](docs/DECISIONS.md).
