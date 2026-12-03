@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from alerting import metric_drivers
 from metrics_mcp import query, schemas
@@ -77,6 +77,12 @@ def _refusal(error: Exception) -> schemas.Refusal | None:
     return schemas.Refusal(code=code, reason=str(error)[:MAX_ERROR_CHARS])
 
 
+def _check_size(answer: object) -> None:
+    """Refuse an answer too large to reach the agent, measured as the SDK writes its text."""
+    if isinstance(answer, BaseModel):
+        query.check_reply_size(len(answer.model_dump_json(indent=2)))
+
+
 def _answering[**P, R](tool: Callable[P, R]) -> Callable[P, R]:
     """Stdout stays with the protocol; a refusal is returned as a `Refusal`, a failure raised as a ToolError.
 
@@ -89,7 +95,9 @@ def _answering[**P, R](tool: Callable[P, R]) -> Callable[P, R]:
     def run(*args: P.args, **kwargs: P.kwargs) -> R:
         with contextlib.redirect_stdout(sys.stderr):
             try:
-                return tool(*args, **kwargs)
+                answer = tool(*args, **kwargs)
+                _check_size(answer)
+                return answer
             except Exception as error:
                 refusal = _refusal(error)
                 if refusal is not None:
@@ -167,6 +175,7 @@ def query_metrics(
 
     Without group_by the result is one row over all the data. Use start_date and end_date for the
     period; use filters for other dimensions. `truncated` tells when more rows exist than were returned.
+    A request over the row cap or the reply size cap is refused (`too_many_rows`): narrow it.
     """
     from metricflow.engine.metricflow_engine import MetricFlowQueryRequest
 

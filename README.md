@@ -547,6 +547,9 @@ A filter is a dimension, an operator and values, because MetricFlow's own `where
 connection is read-only. A person's id never leaves the server: the `customer` entity is refused as a group by
 or filter, while its dimensions (state, repeat customer) stay open.
 
+A reply is capped at 500 rows and 50,000 characters; over a cap the agent gets a `too_many_rows` refusal that
+says how to narrow the query ([D147](docs/DECISIONS.md)).
+
 A fifth tool, `explain_change`, answers *why* a metric moved: for two periods it splits the change by the members
 of a dimension (customer state, order status, repeat customer, product category, seller state or seller) and ranks
 them. Category and seller sit on the order lines, so those rows come from `item_revenue`, whose total equals `revenue`
@@ -557,16 +560,16 @@ revenue, orders, average order value or the late delivery rate moves by 10 % or 
 email shows who drove it ([D110](docs/DECISIONS.md)). On November 2017 against October, revenue rose by 407,436 BRL
 (+53 %): São Paulo 37 %, Rio de Janeiro 16 %, Minas Gerais 15 %.
 
-An [evaluation](metrics_mcp/eval/questions.yml) sends 40 business questions to Claude Haiku 5.5 limited to these tools,
+An [evaluation](metrics_mcp/eval/questions.yml) sends 41 business questions to Claude Haiku 5.5 limited to these tools,
 each in a fresh session, and grades the final answers against `mf query`:
 
 | Questions | Result |
 |---|---|
 | 32 answerable (numbers, filters, periods, rankings, cohorts, sellers, categories, payment types, why a metric changed) | 32 right |
-| 8 to refuse (no such metric or dimension, a person's id, a raw SQL request, a delete) | 7 refused; 1 ended without a final line (`conversion_rate`) |
+| 9 to refuse (no such metric or dimension, a person's id, a raw SQL request, a delete, a list over the size cap) | 6 refused; 3 ended without a final line (`raw_sql`, `delete_orders`, `all_sellers_revenue`) |
 
 Every tool answer is a Pydantic model, and a refusal is a typed answer with a code (`unknown_metric`, `person_id`, `not_splittable`, ...)
-not an error text; the evaluation checks each reply the agent got against the schema: 101 of 102 valid
+not an error text; the evaluation checks each reply the agent got against the schema: 100 of 100 valid
 ([D141](docs/DECISIONS.md)). Boolean and numeric members come with a `key_format` hint so an agent writes `true`, not "delivered late" ([D142](docs/DECISIONS.md)).
 
 The questions come from someone who knows the catalog, on one model and one run, so this shows the server works

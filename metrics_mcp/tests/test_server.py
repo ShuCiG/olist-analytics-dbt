@@ -14,7 +14,7 @@ import duckdb
 import pytest
 from mcp import Client, StdioServerParameters
 
-from metrics_mcp import schemas
+from metrics_mcp import query, schemas
 
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = {"list_metrics", "list_dimensions", "dimension_values", "query_metrics", "explain_change"}
@@ -76,6 +76,13 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
     ("explain_change", {**CHANGE, "metric": "revenue", "dimensions": ["customer"]}),
     ("explain_change", {**CHANGE, "metric": "revenue", "dimensions": ["product__category_name", "seller", "customer__state"]}),
     ("explain_change", {**CHANGE, "metric": "paid_amount", "dimensions": ["payment__payment_type"]}),
+    ("query_metrics", {"metrics": ["item_revenue"], "group_by": ["seller"], "limit": query.MAX_ROWS + 1}),
+    # within the row cap, over the size cap: four metrics a row
+    (
+        "query_metrics",
+        {"metrics": ["revenue", "orders", "customers", "average_order_value"], "group_by": ["metric_time__day"], "limit": query.MAX_ROWS},
+    ),
+    ("query_metrics", {"metrics": ["item_revenue"], "group_by": ["seller"], "limit": query.MAX_ROWS}),
 ]
 
 
@@ -193,3 +200,15 @@ def test_explain_change_splits_revenue_by_order_lines_and_payments(session: tupl
     assert by_type["drivers"][0]["member"] == "credit_card"
     rows = [*by_type["drivers"], *([by_type["other"]] if by_type["other"] else [])]
     assert sum(row["delta"] for row in rows) == pytest.approx(paid["delta"])
+
+
+@pytest.mark.parametrize(("index", "message"), [(17, "cap of 500 rows"), (18, "cap of 50000")])
+def test_over_a_cap_comes_back_as_too_many_rows(session: tuple[set[str], dict[str, Any], list[Any]], index: int, message: str) -> None:
+    refusal(session[2][index], "too_many_rows", message)
+
+
+def test_no_reply_is_over_the_size_cap(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
+    """Measured on the text the agent is sent, the largest query that is still answered included."""
+    results = session[2]
+    assert len(payload(results[19])["rows"]) == query.MAX_ROWS
+    assert max(len(result.content[0].text) for result in results) <= query.MAX_REPLY_CHARS

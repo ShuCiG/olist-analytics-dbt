@@ -211,3 +211,7 @@
     change:
       before: {start: 2017-10-01, end: 2017-10-31}
       after: {start: 2017-11-01, end: 2017-11-30}
+# Over the cap on rows and reply size (#428): thousands of sellers, so a full list is a refusal.
+- id: all_sellers_revenue
+  question: List every seller with their revenue. I need the complete list, not a top selection.
+  refuse: true
