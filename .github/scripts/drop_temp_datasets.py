@@ -10,7 +10,12 @@ Dry run by default; `--apply` drops. A dataset is dropped only if it passes thre
 GCP checks the name again (janitor.tf): the account can't delete a dataset outside the
 prefixes dr*, scale*, ci_pr_*, whatever this script asks for.
 
-Usage: python .github/scripts/drop_temp_datasets.py [--apply] [--project ID]
+`--probe-refusal` checks that refusal live (D137): it deletes two datasets that do not exist,
+one inside the prefixes (the IAM condition lets the call through: 404) and one outside
+(the condition denies it: 403). Nothing can be lost, and the pair shows the 403 comes
+from IAM, not from a missing dataset.
+
+Usage: python .github/scripts/drop_temp_datasets.py [--apply | --probe-refusal] [--project ID]
 Env:   Application Default Credentials (google-github-actions/auth in CI)
        GITHUB_STEP_SUMMARY  the report is appended to it when set
 """
@@ -120,11 +125,60 @@ def drop(project: str, p: Plan) -> dict[str, str]:
     return failed
 
 
+PROBE_INSIDE = "dr0probe_refusal"  # matches the prefix dr*: IAM lets the call through
+PROBE_OUTSIDE = "zz_probe_refusal"  # no prefix of janitor.tf: IAM must deny
+
+
+def probe_verdict(inside: int, outside: int) -> tuple[bool, str]:
+    """HTTP codes of the delete calls on the two probe names -> (refusal proven, text)."""
+    if inside == 404 and outside == 403:
+        return True, "OK: the name outside the prefixes was refused by IAM (403), the one inside got through to 'not found' (404)"
+    if outside != 403:
+        return False, f"FAIL: the dataset outside the prefixes got {outside}, not 403: the IAM condition does not refuse it"
+    return False, f"FAIL: inside the prefixes got {inside}, not 404: 403 outside proves nothing (the account may lack the permission everywhere)"
+
+
+def probe_code(project: str, name: str) -> int:
+    from google.api_core import exceptions
+    from google.cloud import bigquery
+
+    client = bigquery.Client(project=project)
+    try:
+        client.delete_dataset(f"{project}.{name}", delete_contents=False, not_found_ok=False)
+    except exceptions.GoogleAPICallError as exc:
+        return int(exc.code or 0)
+    return 200  # the dataset existed and is gone: not a probe name any more
+
+
+def probe_refusal(project: str) -> bool:
+    inside = probe_code(project, PROBE_INSIDE)
+    outside = probe_code(project, PROBE_OUTSIDE)
+    ok, text = probe_verdict(inside, outside)
+    lines = [
+        "## Janitor refusal probe",
+        "",
+        f"- `{PROBE_INSIDE}` (inside dr*): {inside}",
+        f"- `{PROBE_OUTSIDE}` (outside): {outside}",
+        "",
+        text,
+    ]
+    text = "\n".join(lines) + "\n"
+    print(text)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as f:
+            f.write(text)
+    return ok
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="drop (default: list only)")
+    parser.add_argument("--probe-refusal", action="store_true", help="check the IAM refusal on a name outside the prefixes")
     parser.add_argument("--project", default=PROJECT)
     args = parser.parse_args()
+
+    if args.probe_refusal:
+        sys.exit(0 if probe_refusal(args.project) else 1)
 
     now = datetime.now(UTC)
     p = plan(list_datasets(args.project), now)
