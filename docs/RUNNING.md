@@ -31,7 +31,7 @@ uv run python ingestion/pipeline.py   # download Olist (Kaggle, no token needed)
 
 cd transform
 uv run dbt deps
-uv run dbt build                      # seed + 37 models + snapshot + 277 data tests + 30 Elementary tests + 14 unit tests
+uv run dbt build                      # seed + snapshot + 38 models + 285 data tests + 15 unit tests, plus Elementary's models
 uv run dbt docs generate && uv run dbt docs serve
 cd ..
 uv run pytest                         # Python tests in tests/: pipeline, dbt summary parser, alert decisions (no data needed)
@@ -699,7 +699,7 @@ uv run python -m observability.cli dbt-trace --run-results transform/target/run_
 uv run pre-commit install   # pre-commit: whitespace / YAML / secrets checks, no commits to main,
                             # sqlfluff on changed SQL, pyright + pytest on Python changes,
                             # project evaluator when the dbt graph changes (~1-2 min)
-                            # pre-push: ci-local, every CI check that needs no cloud (~4 min)
+                            # pre-push: ci-local, every CI check that needs no cloud (12-25 min)
 uv run python .github/scripts/ci_local.py --list         # the checks and the CI steps they mirror
 uv run python .github/scripts/ci_local.py                # all of them, as the pre-push hook does
 uv run python .github/scripts/ci_local.py --only evaluator sqlfluff
