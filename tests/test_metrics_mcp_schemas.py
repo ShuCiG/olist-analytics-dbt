@@ -102,3 +102,19 @@ def test_key_format_for_boolean_and_numeric_members() -> None:
     assert text.columns[0].key_format is None
     assert schemas.key_format(["true", "false"]) == schemas.BOOLEAN_KEY
     assert schemas.key_format([None]) is None
+
+
+def test_caps_refuse_with_the_cap_and_how_to_narrow() -> None:
+    query.check_limit(query.MAX_ROWS)
+    query.check_reply_size(query.MAX_REPLY_CHARS)
+    for check, value, cap in (
+        (query.check_limit, query.MAX_ROWS + 1, query.MAX_ROWS),
+        (query.check_reply_size, query.MAX_REPLY_CHARS + 1, query.MAX_REPLY_CHARS),
+    ):
+        with pytest.raises(query.Refused) as refused:
+            check(value)
+        assert refused.value.code == "too_many_rows"
+        assert str(cap) in str(refused.value)
+        assert "Narrow the query" in str(refused.value)
+        reply = {"status": "refused", "code": refused.value.code, "reason": str(refused.value)}
+        assert schemas.validate_reply("query_metrics", reply) is None

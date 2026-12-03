@@ -16,8 +16,13 @@ from pydantic import BaseModel, ConfigDict
 from metrics_mcp.schemas import RefusalCode
 
 Value = bool | int | float | str
-MAX_ROWS = 1000
+MAX_ROWS = 500
+# Claude Code cuts a tool reply at about 25,000 tokens: a 69,448-character reply never reached the
+# agent (#428). Counted on the reply's indented text, the longer of the two forms the SDK sends
+# (Claude Code read the compact one, about a quarter shorter), so both stay well below.
+MAX_REPLY_CHARS = 50_000
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+_NARROW = "Narrow the query: add a filter, group by a coarser dimension or ask for fewer rows (limit with order_by)."
 _LIST_OPERATORS = {"in", "not in"}
 # Entities whose values are person ids (policy tag person_id, D94). MetricFlow takes an entity
 # as a group by, and a group by `customer` would hand `customer_unique_id` values to the agent
@@ -111,8 +116,16 @@ def check_order_by(names: list[str], metrics: list[str], group_by: list[str]) ->
 
 
 def check_limit(limit: int) -> None:
-    if not 1 <= limit <= MAX_ROWS:
+    if limit < 1:
         raise Refused("invalid_argument", f"Limit must be between 1 and {MAX_ROWS}")
+    if limit > MAX_ROWS:
+        raise Refused("too_many_rows", f"Limit {limit} is over the cap of {MAX_ROWS} rows. {_NARROW}")
+
+
+def check_reply_size(chars: int) -> None:
+    """The row cap does not bound the width of a row, nor a list of dimension values."""
+    if chars > MAX_REPLY_CHARS:
+        raise Refused("too_many_rows", f"The reply has {chars} characters, over the cap of {MAX_REPLY_CHARS}. {_NARROW}")
 
 
 def json_value(value: object) -> object:

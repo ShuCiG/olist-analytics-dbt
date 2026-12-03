@@ -18,6 +18,7 @@ RefusalCode = Literal[
     "not_splittable",  # explain_change cannot split this metric (distinct counts, averages)
     "invalid_argument",  # an argument is out of range or malformed
     "invalid_query",  # MetricFlow rejected the query
+    "too_many_rows",  # over the row or reply size cap: narrow the query (#428)
 ]
 
 
