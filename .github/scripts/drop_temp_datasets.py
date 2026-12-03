@@ -10,10 +10,10 @@ Dry run by default; `--apply` drops. A dataset is dropped only if it passes thre
 GCP checks the name again (janitor.tf): the account can't delete a dataset outside the
 prefixes dr*, scale*, ci_pr_*, whatever this script asks for.
 
-`--probe-refusal` checks that refusal live (D137): it deletes two datasets that do not exist,
-one inside the prefixes (the IAM condition lets the call through: 404) and one outside
-(the condition denies it: 403). Nothing can be lost, and the pair shows the 403 comes
-from IAM, not from a missing dataset.
+`--probe-refusal` checks that refusal live (D137): it deletes a name inside the prefixes that
+does not exist (the IAM condition lets the call through: 404) and an empty dataset outside
+them (the condition denies it: 403, the dataset survives). BigQuery answers 404 for a missing
+dataset before it looks at IAM, so the outside probe must be a real, empty dataset.
 
 Usage: python .github/scripts/drop_temp_datasets.py [--apply | --probe-refusal] [--project ID]
 Env:   Application Default Credentials (google-github-actions/auth in CI)
@@ -125,17 +125,22 @@ def drop(project: str, p: Plan) -> dict[str, str]:
     return failed
 
 
-PROBE_INSIDE = "dr0probe_refusal"  # matches the prefix dr*: IAM lets the call through
-PROBE_OUTSIDE = "zz_probe_refusal"  # no prefix of janitor.tf: IAM must deny
+PROBE_INSIDE = "dr0probe_refusal"  # matches the prefix dr*, never exists: IAM lets the call through (404)
+PROBE_OUTSIDE = "zz_probe_refusal"  # no prefix of janitor.tf, an empty dataset the owner keeps: IAM must deny (403)
 
 
 def probe_verdict(inside: int, outside: int) -> tuple[bool, str]:
     """HTTP codes of the delete calls on the two probe names -> (refusal proven, text)."""
-    if inside == 404 and outside == 403:
-        return True, "OK: the name outside the prefixes was refused by IAM (403), the one inside got through to 'not found' (404)"
+    if outside == 404:
+        return False, (
+            f"INCONCLUSIVE: `{PROBE_OUTSIDE}` does not exist, and BigQuery answers 404 before it checks IAM. "
+            f"Create it empty: bq mk --dataset --location=EU {PROJECT}:{PROBE_OUTSIDE}"
+        )
     if outside != 403:
         return False, f"FAIL: the dataset outside the prefixes got {outside}, not 403: the IAM condition does not refuse it"
-    return False, f"FAIL: inside the prefixes got {inside}, not 404: 403 outside proves nothing (the account may lack the permission everywhere)"
+    if inside != 404:
+        return False, f"FAIL: inside the prefixes got {inside}, not 404: 403 outside proves nothing (the account may lack the permission everywhere)"
+    return True, "OK: the existing dataset outside the prefixes was refused by IAM (403), the name inside got through to 'not found' (404)"
 
 
 def probe_code(project: str, name: str) -> int:
