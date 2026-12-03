@@ -112,7 +112,7 @@ def test_probe_names_sit_on_the_right_side_of_the_prefixes() -> None:
 
 @pytest.mark.parametrize(
     ("inside", "outside", "proven"),
-    [(404, 403, True), (404, 404, False), (404, 200, False), (403, 403, False), (0, 403, False)],
+    [(404, 403, True), (404, 404, False), (404, 200, False), (404, 400, False), (403, 403, False), (0, 403, False)],
 )
 def test_probe_verdict_needs_404_inside_and_403_outside(inside: int, outside: int, proven: bool) -> None:
     assert cleanup.probe_verdict(inside, outside)[0] is proven
