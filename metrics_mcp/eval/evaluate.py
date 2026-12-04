@@ -41,7 +41,10 @@ A tool reply with "status": "refused" means the request cannot be served as aske
 
 Copy numbers exactly as the tools return them, without rounding; rates stay fractions (0.08, not 8).
 
-End with exactly one line of JSON and nothing after it:
+A program reads your reply, and nobody can answer you. Every reply ends with exactly one line of JSON
+and nothing after it: no offer of help, no question. This holds for refusals too, also when you
+refuse at once without calling a tool. A refusal without that line is not counted as a refusal.
+The line has one of these forms:
 - one number: {"answer": 123.45}
 - one name or period, the key as the tool returned it: {"answer": "SP"}
 - a value per key, keys as the tool returned them: {"answer": {"SP": 1.5, "RJ": 2.5}}

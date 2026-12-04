@@ -55,7 +55,7 @@ The reasoning behind each choice is in the [decision log](docs/DECISIONS.md).
   dbt partial parse cut a run from ~29 to under 3 minutes; OK / STALE / FAILED / SCHEMA emails explain data-quality findings in business words.
   → [Orchestration](#orchestration-and-alerts)
 - **Semantic layer.** 34 business metrics defined once in MetricFlow, queried on either warehouse; a test proves the
-  dashboard's KPI tiles equal them. An MCP server lets an agent query them with no way to write SQL or see a person's id: 38 of 41
+  dashboard's KPI tiles equal them. An MCP server lets an agent query them with no way to write SQL or see a person's id: 41 of 41
   evaluation questions right, 0 wrong numbers; alerts and the agent say which states, segments, sellers and product
   categories drove a metric's change. → [Semantic layer](#semantic-layer)
 - **Data quality at every layer.** 285 data tests, 15 unit tests, enforced model contracts, 869 Python tests, 22 injected data defects; known
