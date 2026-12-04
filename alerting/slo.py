@@ -124,6 +124,19 @@ def new_or_worse(flagged: list[dict[str, Any]], previous: dict[str, Any] | None)
     return [s for s in flagged if SEVERITY.get(s["state"], 0) > SEVERITY.get(before.get(s["key"], ""), 0)]
 
 
+def recovered(current: list[dict[str, Any]], previous: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The SLOs (Status dicts) that are `ok` now and were flagged in `previous` (#429).
+
+    Only `ok` ends an alert: `no data` proves nothing. Without a readable `previous`
+    there was no known alert to end, so nothing is returned.
+    """
+    try:
+        before: dict[str, str] = {s["key"]: s["state"] for s in previous["slos"]}  # type: ignore[index]
+    except (TypeError, KeyError):
+        return []
+    return [s for s in current if s["state"] == "ok" and before.get(s["key"]) in SEVERITY]
+
+
 def percent(share: float | None, digits: int = 1) -> str:
     return "n/a" if share is None else f"{share * 100:.{digits}f}%"
 
@@ -138,6 +151,23 @@ def describe(s: dict[str, Any]) -> str:
         f"burn rate {burn_text} over the last {s['burn_days']} days; "
         f"error budget {'spent' if s['state'] == 'exhausted' else percent(s['budget_left'], 0) + ' left'}"
     )
+
+
+def recovery_email(
+    back: list[dict[str, Any]], prefix: str, links: list[tuple[str, str]], footer: str
+) -> tuple[str, str] | None:
+    """(subject, html) for the recovered SLOs (Status.as_dict()), or None when none is."""
+    if not back:
+        return None
+    title = f"Recovered: {', '.join(str(s['title']).lower() for s in back)}"
+    items = [("ok", describe(s), f"slo {s['key']}") for s in back]
+    intro = (
+        "These service level objectives were burning or had spent their error budget at the "
+        "last deploy. They are ok again."
+    )
+    body = email_html.findings(items, "SLO")
+    html = email_html.page("SLO", title, intro, body, links=links, footer=footer)
+    return f"{prefix} SLO: {title}", html
 
 
 def email(

@@ -1,10 +1,11 @@
-"""Email the SLOs whose error budget burns too fast (job `notify-slo` in ci-cd.yml, D111).
+"""Email the SLOs whose error budget burns too fast, or has recovered (job `notify-slo`, D111).
 
 The deploy job computes the SLOs (slo_report.py) and hands the flagged ones over as a
 job output; this own job holds the SMTP secret, as with notify_schema.py.
 
 Env:
-    SLO_ALERTS    JSON list of Status dicts (alerting/slo.py), the deploy job's `alerts`
+    SLO_ALERTS    JSON list of Status dicts (alerting/slo.py), the deploy job's `alerts`;
+                  state `ok` = recovered, any other = burning (one email for each kind)
     SMTP_CONN, ALERT_EMAILS, GITHUB_* as in notify_failure.py
 """
 
@@ -29,18 +30,21 @@ def main() -> None:
         sys.exit(1)
     repo = os.environ["GITHUB_REPOSITORY"]
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    built = slo.email(
-        json.loads(os.environ.get("SLO_ALERTS") or "[]"),
-        prefix="[olist prod]",
-        links=[("Open the SLO page", PAGES), ("Open the run", run_url)],
-        footer=f"{repo} · GitHub Actions · recipients: repo variable ALERT_EMAILS",
-    )
-    if built is None:
-        print("No SLO burning: no email")
+    entries = json.loads(os.environ.get("SLO_ALERTS") or "[]")
+    links = [("Open the SLO page", PAGES), ("Open the run", run_url)]
+    footer = f"{repo} · GitHub Actions · recipients: repo variable ALERT_EMAILS"
+    emails = [
+        slo.email([s for s in entries if s["state"] != "ok"], "[olist prod]", links, footer),
+        slo.recovery_email([s for s in entries if s["state"] == "ok"], "[olist prod]", links, footer),
+    ]
+    if not any(emails):
+        print("No SLO burning or recovered: no email")
         return
-    subject, html = built
-    send(os.environ["SMTP_CONN"], to, subject, html)
-    print(f"Sent: {subject}")
+    for built in emails:
+        if built:
+            subject, html = built
+            send(os.environ["SMTP_CONN"], to, subject, html)
+            print(f"Sent: {subject}")
 
 
 if __name__ == "__main__":

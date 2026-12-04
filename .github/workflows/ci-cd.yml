@@ -915,7 +915,7 @@ jobs:
     outputs:
       new_columns: ${{ steps.ingest.outputs.new_columns }}
       removed_columns: ${{ steps.ingest.outputs.removed_columns }}
-      # SLOs burning too fast, for notify-slo (D111)
+      # SLOs burning too fast or recovered, for notify-slo (D111)
       slo_alerts: ${{ steps.slo.outputs.alerts }}
     defaults:
       run:
@@ -1340,7 +1340,7 @@ jobs:
           ALERT_EMAILS: ${{ vars.ALERT_EMAILS }}
         run: python3 .github/scripts/notify_schema.py
 
-  # An SLO's error budget burns too fast (D111): an SLO email, the deploy stays green.
+  # An SLO's error budget burns too fast or has recovered (D111): an SLO email, the deploy stays green.
   # Own job like notify-schema, so the SMTP secret stays out of the prod writer's job.
   notify-slo:
     name: Email on SLO burn
