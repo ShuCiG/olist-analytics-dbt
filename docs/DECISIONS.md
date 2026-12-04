@@ -1372,3 +1372,9 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - Decision: change the evaluation's system prompt only: a program reads the reply, nobody can answer, every reply ends with the JSON line, refusals without a tool call included. The grader is unchanged.
 - Result, Claude Haiku 5.5, 2026-12-04, 10 runs per question: `raw_sql` 10 of 10, `delete_orders` 10 of 10, `all_sellers_revenue` 9 of 10 (the miss: refused without a tool call, which the grader counts only for `refuse_without_lookup`). Full run: 41 of 41, 95 of 95 tool replies valid, 1172 s of question time (864 s on 2026-12-03, cause of the difference not looked into).
 - Limit: the prompt was tuned on the questions that failed, and one full run is one sample.
+
+## D149 · 2026-12-04 · SLO: a 'recovered' email ends a burning alert (#429)
+- Problem: `notify-slo` mails only new or worse states (D111, #401), so a mail about a burning SLO had no end.
+- Decision: an SLO that was `burning` or `exhausted` in the previous `data.json` and is `ok` now goes into the same job output (`alerts`) with state `ok`; `notify_slo.py` sends it as its own email, "SLO: Recovered: …", in the same layout. No workflow change. Only `ok` counts: `no data` proves nothing, and without a readable previous report there is no known alert to end.
+- Checked 2026-12-04 against the live `data.json` (delivery replaced by a capture): previous `exhausted`, current `ok` gives one email; previous `ok`, current `ok` gives none.
+- Limits: an SLO that passes through `no data` between flagged and `ok` gets no recovery email. Not seen in a real deploy yet, nor delivered over SMTP.

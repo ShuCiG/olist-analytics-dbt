@@ -16,7 +16,8 @@ Targets and windows: data-product/slo.yaml.
 Writes <out>/index.html and <out>/data.json. In GitHub Actions it also sets the step
 output `alerts` (JSON list of the SLOs that call for an email, for job `notify-slo`):
 the flagged ones whose state is new or worse than in `--previous` (the data.json of the
-last deploy, a URL or a file), so a state that stays does not repeat the email (#401).
+last deploy, a URL or a file), so a state that stays does not repeat the email (#401),
+and the ones that were flagged there and are `ok` now (#429).
 """
 
 import argparse
@@ -139,7 +140,7 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--duckdb", help="read the model from this DuckDB file instead of BigQuery prod")
     parser.add_argument("--runs", type=Path, help="gh run list JSON instead of calling gh (local check)")
-    parser.add_argument("--previous", help="data.json of the last deploy (URL or file): email only new or worse states")
+    parser.add_argument("--previous", help="data.json of the last deploy (URL or file): email only new, worse or recovered states")
     parser.add_argument("--today", type=date.fromisoformat, default=datetime.now(UTC).date())
     args = parser.parse_args()
 
@@ -155,11 +156,14 @@ def main() -> None:
 
     for s in report["slos"]:
         print(slo.describe(s))
-    flagged = slo.new_or_worse(report["alerts"], load_previous(args.previous))
-    print(f"{len(report['alerts'])} SLO(s) flagged, {len(flagged)} new or worse: call for an email")
+    previous = load_previous(args.previous)
+    flagged = slo.new_or_worse(report["alerts"], previous)
+    current = [{k: v for k, v in s.items() if k != "daily"} for s in report["slos"]]
+    back = slo.recovered(current, previous)
+    print(f"{len(report['alerts'])} SLO(s) flagged, {len(flagged)} new or worse, {len(back)} recovered")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as f:
-            f.write(f"alerts={json.dumps(flagged, separators=(',', ':'))}\n")
+            f.write(f"alerts={json.dumps(flagged + back, separators=(',', ':'))}\n")
 
 
 if __name__ == "__main__":

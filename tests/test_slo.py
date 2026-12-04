@@ -182,6 +182,15 @@ def test_missing_or_unreadable_previous_report_sends_as_before(before: object) -
     assert slo.new_or_worse(now, before) == now  # type: ignore[arg-type]
 
 
+def test_flagged_slo_that_is_ok_again_is_recovered() -> None:
+    before = previous(a="exhausted", b="burning", c="burning", d="ok", e="no data")
+    now = flagged(a="ok", b="ok", c="no data", d="ok", e="ok", f="ok")
+    assert [s["key"] for s in slo.recovered(now, before)] == ["a", "b"]
+    assert slo.recovered(flagged(a="ok"), previous(a="ok")) == []
+    assert slo.recovered(flagged(a="burning"), previous(a="exhausted")) == []
+    assert slo.recovered(flagged(a="ok"), None) == []
+
+
 def test_report_script_reads_previous_from_a_file_and_survives_a_missing_one(tmp_path: Path) -> None:
     good = tmp_path / "data.json"
     good.write_text(json.dumps(make_report()), encoding="utf-8")
@@ -211,6 +220,12 @@ def test_notify_slo_sends_only_when_flagged(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("SLO_ALERTS", json.dumps(make_report()["alerts"]))
     module.main()
     assert calls == ["[olist prod] SLO: Error budget burning: quality"]
+
+    calls.clear()
+    back = {**make_report()["alerts"][0], "state": "ok"}
+    monkeypatch.setenv("SLO_ALERTS", json.dumps([back]))
+    module.main()
+    assert calls == ["[olist prod] SLO: Recovered: quality"]
 
 
 # The targets agree everywhere -----------------------------------------------------------------
