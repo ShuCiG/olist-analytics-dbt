@@ -75,6 +75,26 @@ def card(s: dict[str, Any], slo_meta: dict[str, Any]) -> str:
 </section>"""
 
 
+RUN_TIME_LABEL = {"ok": ("ok", "normal"), "creeping": ("burning", "above normal"), "no data": ("nodata", "no data")}
+
+
+def run_time_card(r: dict[str, Any]) -> str:
+    """The run time curve against its baseline (#432): a watch, not an objective."""
+    cls, label = RUN_TIME_LABEL[r["state"]]
+    if r["state"] == "no data":
+        text = "Not enough days with builds to compare yet."
+    else:
+        text = (
+            f"Median of the longest <code>dbt build</code> of the last 7 days with builds (to {e(r['run_date'])}): "
+            f"<b>{r['recent_seconds']:.0f} s</b>, baseline {r['baseline_seconds']:.0f} s."
+        )
+    return f"""<h2>Run time</h2>
+<section class="card"><div class="head"><h3>Daily build time</h3><span class="state {cls}">{label}</span></div>
+<p>{text}</p>
+<p class="muted">Above normal = more than 15% and at least 10 s over the median of up to 28 such days before.
+Not an objective of the data product: no error budget. An email goes out when the state changes.</p></section>"""
+
+
 def render(report: dict[str, Any], config: dict[str, Any]) -> str:
     """`report`: slo_report's data (generated_at, today, slos); `config`: data-product/slo.yaml."""
     cards = "".join(card(s, config["slos"][s["key"]]) for s in report["slos"])
@@ -113,6 +133,7 @@ part of the <a href="{PRODUCT_URL}">data product descriptor</a> (output ports <c
 the source is a static dump (D18). A window holds tens of events, not thousands: one bad event moves a
 percentage visibly, and a quiet day has no event at all (grey stub). Read the trend, not the decimals.</div>
 <div class="grid">{cards}</div>
+{run_time_card(report["run_time"])}
 <h2>Definitions</h2>
 <ul>
 <li><b>Error budget</b>: the bad events the target allows in the window, <code>(1 - target) × events</code>.

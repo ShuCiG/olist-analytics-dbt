@@ -1388,3 +1388,12 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - The export is optional (`continue-on-error`): without the files the page hides the section, and the bytes chart alone is hidden where there is no cost mart (DuckDB).
 - The numbers are as of the last deploy; Streamlit reads the mart live (cached for an hour), so the two can differ between deploys.
 - `fct_run_duration_daily` now rides in the job-costs step: the main prod build rebuilt it only when full or when the model changed, although D146 meant every deploy.
+
+## D151 · 2026-12-04 · Alert on a slow creep of the daily run time (#432)
+- Problem: D144 mails one run above 2x the median of recent runs; a creep over days stays below that on every run.
+- Rule, in `fct_run_duration_daily` so that every reader judges the same way: the median of the longest build of the last 7 days with builds against that of up to 28 such days before them (at least 7). `is_creeping` = more than 15 % and at least 10 s above. The longest build, not the mean: a day mixes full, slim and few-node builds (the job-costs step is a `build` too).
+- Two signals: the singular test `assert_run_time_not_creeping` (warn, latest day) in every warehouse, and an email from the prod deploy (`slo_report.py` -> `notify-slo`) when the state starts or ends, with a card on /slo/. A warning alone sends nothing on prod.
+- Rejected: a fourth SLO. An SLO is a promise to a consumer with an error budget over good and bad events; run time is neither, and a level against its own history does not fit a burn rate.
+- Checked: dbt unit tests (30 % creep over 14 days after 7 flat days: flagged from day 17 of 21; flat curve with noise and outliers: never), pytest for the email transitions and the page, the model's SQL run on prod's history on BigQuery (1.7 MB processed, 20 MiB billed).
+- On the prod history the flag is on from 2026-11-09 to 2026-12-04: the longest daily build went from about 60 s to about 120 s. Thresholds of 15 to 30 % flag nearly the same days, so the first deploy after this change warns and mails once. The flag clears by itself when the baseline has caught up.
+- Limits: it says that the curve moved, not why (a larger project and slower queries look the same); a creep slower than 15 % per five weeks is never flagged; a median near the threshold can mail more than once; days are days with builds, so a window can span more calendar time than its count.

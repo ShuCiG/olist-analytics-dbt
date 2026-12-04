@@ -228,6 +228,56 @@ def test_notify_slo_sends_only_when_flagged(monkeypatch: pytest.MonkeyPatch) -> 
     assert calls == ["[olist prod] SLO: Recovered: quality"]
 
 
+def run_time_row(creeping: bool, baseline: float | None = 100.0) -> tuple:
+    return (days_ago(0), 130.0 if creeping else 101.0, baseline, creeping)
+
+
+def test_run_time_state_of_the_latest_day() -> None:
+    assert slo.run_time_status(run_time_row(True))["state"] == "creeping"
+    assert slo.run_time_status(run_time_row(False))["state"] == "ok"
+    assert slo.run_time_status(run_time_row(False, None))["state"] == "no data"
+    assert slo.run_time_status(None)["state"] == "no data"
+    assert make_report()["run_time"]["state"] == "no data"
+
+
+def test_run_time_mails_on_start_and_end_only() -> None:
+    creeping, ok = slo.run_time_status(run_time_row(True)), slo.run_time_status(run_time_row(False))
+    none = slo.run_time_status(None)
+    assert slo.run_time_change(creeping, {"run_time": ok}) == creeping
+    assert slo.run_time_change(creeping, None) == creeping
+    assert slo.run_time_change(creeping, {"slos": []}) == creeping  # report from before #432
+    assert slo.run_time_change(creeping, {"run_time": creeping}) is None
+    assert slo.run_time_change(ok, {"run_time": creeping}) == ok
+    assert slo.run_time_change(ok, {"run_time": ok}) is None
+    assert slo.run_time_change(ok, None) is None
+    assert slo.run_time_change(none, {"run_time": creeping}) is None
+
+
+def test_notify_slo_sends_the_run_time_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / ".github" / "scripts"))
+    module = load_module(ROOT / ".github" / "scripts" / "notify_slo.py", "notify_slo_run_time")
+    calls: list[str] = []
+    monkeypatch.setattr(module, "send", lambda _uri, _to, subject, _html: calls.append(subject))
+    for name, value in {
+        "SMTP_CONN": "smtp://u:p@smtp.example.com:587?disable_ssl=true", "ALERT_EMAILS": "a@example.com",
+        "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    for creeping, title in ((True, "Run time above its normal"), (False, "Recovered: run time")):
+        calls.clear()
+        monkeypatch.setenv("SLO_ALERTS", json.dumps([slo.run_time_status(run_time_row(creeping))]))
+        module.main()
+        assert calls == [f"[olist prod] SLO: {title}"]
+
+
+def test_page_shows_the_run_time_state() -> None:
+    report = make_report()
+    assert "Not enough days" in SITE.render(report, CONFIG)
+    report["run_time"] = slo.run_time_status(run_time_row(True))
+    page = SITE.render(report, CONFIG)
+    assert "above normal" in page and "130 s" in page
+
+
 # The targets agree everywhere -----------------------------------------------------------------
 
 DESCRIPTOR_PROPERTIES = {

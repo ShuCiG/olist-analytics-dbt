@@ -206,7 +206,7 @@ erDiagram
 | `fct_order_weather` | order | delivery against the weather of the customer's state (its capital, Open-Meteo) on the purchase and delivery days |
 | `fct_fx_rates_daily` | day | BRL per USD (Banco Central do Brasil PTAX, ECB as fallback), weekends and bank holidays carry the last rate forward |
 | `fct_order_fx` | order | order and paid amounts in USD at the rate of the purchase day |
-| `fct_run_duration_daily`, `fct_slo_daily` | day | platform marts from Elementary's run history: `dbt build` wall time, service level events |
+| `fct_run_duration_daily`, `fct_slo_daily` | day | platform marts from Elementary's run history: `dbt build` wall time and whether it crept above its normal, service level events |
 | `dim_date` | day | `dbt_date` calendar, 2016–2019; time spine of the semantic layer |
 | `fct_dbt_job_costs` | BigQuery job | platform mart, BigQuery prod only: every job dbt ran, from `INFORMATION_SCHEMA.JOBS` with its node labels ([below](#dashboard)) |
 | `fct_sales_forecast`, `fct_repeat_purchase_scores`, `fct_ml_model_metrics` | week × series, person, metric | **BigQuery ML** in dbt, BigQuery only: three models trained by a custom materialization (`bqml_model`), ARIMA_PLUS sales forecast with a 13-week backtest and a repeat-purchase logistic regression; these tables read them with `ML.FORECAST`, `ML.PREDICT`, `ML.EVALUATE` ([D96](docs/DECISIONS.md)) |
@@ -379,14 +379,14 @@ flowchart LR
 | Check | What | Where |
 |---|---|---|
 | **285 dbt data tests** | keys, relationships, accepted values, ranges, composite keys, row-count parity, non-overlapping SCD2 ranges, chronology (custom generic test `is_not_before`), 8 singular tests (one checks the distance formula on known city pairs); the count is the DuckDB build's, the cost mart and the BigQuery ML models have their own tests on BigQuery | every `dbt build` |
-| **15 dbt unit tests** | transformation logic on hand-made fixtures: payment pivot, lateness rules, lifetime value, latest location, the incremental filter, SCD2 validity ranges, the point-in-time seller join, cohort months and retention, shipments and distance bands, order stages and stage lags, SLO event counts | every `dbt build` |
+| **17 dbt unit tests** | transformation logic on hand-made fixtures: payment pivot, lateness rules, lifetime value, latest location, the incremental filter, SCD2 validity ranges, the point-in-time seller join, cohort months and retention, shipments and distance bands, order stages and stage lags, SLO event counts, run time creep | every `dbt build` |
 | **Model contracts** | every mart column declared with its type; the build fails if the SQL returns anything else | marts |
 | **Data contracts** | 708 checks of the input and output promises on the data | CI, after ingest and build |
 | **Source freshness** | `_loaded_at` of the raw tables (warn after a day) | CI, CD, every Airflow run |
 | **13 observability tests** | anomalies over time and source schema changes (Elementary, [below](#data-observability)) | every `dbt build` |
 | **Fault injection** | 22 defects injected into a fake feed, the expected reaction of each checked ([below](#fault-injection)) | CI, every PR with code |
 | **T-SQL to Spark parity** | 4 legacy procedures on SQL Server 2022 vs a PySpark/Delta port on the same data, 8 documented semantic differences ([`docs/tsql-spark-differences.md`](docs/tsql-spark-differences.md)) | CI, every PR with code |
-| **869 Python tests** | dlt pipeline end to end on a fake dump, generated months after the dump, review label files and the API labelling path, alert decisions, dbt summary parser, CI workflow and Terraform guards, Databricks warehouse probe, IAM drift and key age logic, supply-chain pins, PR comment rendering (cost, data diff), column impact, dashboard pages, KPI = metric, dashboard SQL = usage agreement, data product consistency, the MCP server's refusals and answers, metric-change decomposition, SLO budget and burn rate | CI |
+| **875 Python tests** | dlt pipeline end to end on a fake dump, generated months after the dump, review label files and the API labelling path, alert decisions, dbt summary parser, CI workflow and Terraform guards, Databricks warehouse probe, IAM drift and key age logic, supply-chain pins, PR comment rendering (cost, data diff), column impact, dashboard pages, KPI = metric, dashboard SQL = usage agreement, data product consistency, the MCP server's refusals and answers, metric-change decomposition, SLO budget and burn rate | CI |
 
 Known defects in the source data are **surfaced as `warn` tests, not hidden**, each with a business description
 that the alert emails quote:
@@ -846,7 +846,7 @@ Another BigQuery-only page shows the BigQuery ML models: the revenue forecast ag
 
 ![Cohorts & retention](docs/images/dashboard-cohorts.png)
 
-The run time page reads `fct_run_duration_daily`: how long the `dbt build` runs of each day took, and the BigQuery bytes billed that day ([D146](docs/DECISIONS.md)).
+The run time page reads `fct_run_duration_daily`: how long the `dbt build` runs of each day took, and the BigQuery bytes billed that day ([D146](docs/DECISIONS.md)). A slow creep of that curve warns in dbt and sends an email from the deploy ([D151](docs/DECISIONS.md)).
 
 ![Run time trend](docs/images/dashboard-runtime.png)
 
