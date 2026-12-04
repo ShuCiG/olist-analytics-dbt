@@ -9,9 +9,11 @@ import re
 from pathlib import Path
 
 import duckdb
+import export_run_time
 import export_site
 import pandas as pd
 import pytest
+import run_time
 import warehouse
 
 SOURCE = export_site.HERE
@@ -78,6 +80,27 @@ def test_page_queries_return_rows_for_every_period(static_site: Path, monkeypatc
     for period_id in export_site.PERIODS:
         for name, sql in queries.items():
             assert con.execute(sql, [period_id]).fetchall(), (name, period_id)
+
+
+def run_time_frame(sql: str) -> pd.DataFrame:
+    day = pd.to_datetime(["2026-12-01"])
+    if sql == run_time.billed_sql():
+        return pd.DataFrame({"run_date": day, "gib": [1.5]})
+    return pd.DataFrame({"run_date": day, "runs": [2], "avg_run_seconds": [109.5], "max_run_seconds": [113]})
+
+
+@pytest.mark.parametrize(("backend", "files"), [("duckdb", {"run_time"}), ("bigquery", {"run_time", "bytes_billed"})])
+def test_run_time_export_and_its_page_queries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backend: str, files: set[str]
+) -> None:
+    monkeypatch.setattr(warehouse, "BACKEND", backend)
+    monkeypatch.setattr(warehouse, "query", run_time_frame)
+    export_run_time.build(tmp_path)
+    assert {p.stem for p in (tmp_path / "data").glob("*.parquet")} == files
+    queries = json.loads((SOURCE / "platform_queries.json").read_text(encoding="utf-8"))
+    monkeypatch.chdir(tmp_path / "data")
+    for name in files:
+        assert duckdb.connect().execute(queries[name]).fetchall()[0][0] == "2026-12-01", name
 
 
 def test_page_offers_the_exported_periods() -> None:

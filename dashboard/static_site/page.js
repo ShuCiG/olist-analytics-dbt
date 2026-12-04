@@ -276,6 +276,55 @@ function render(d) {
   });
 }
 
+const dayLabel = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleString("en-US", { day: "numeric", month: "short", timeZone: "UTC" });
+
+// Not filtered by the period buttons: the last 30 days up to the deploy that wrote the files
+function renderPlatform(p) {
+  if (!p.run_time) return;
+  document.getElementById("platform").hidden = false;
+  const runs = p.run_time;
+  const latest = runs[runs.length - 1];
+  document.getElementById("platform-note").textContent =
+    `Daily dbt build runs of the prod deploys, 30 days up to the last deploy (latest build day: ${dayLabel(latest.run_date)}). The period buttons don't apply here.`;
+  const minutes = (seconds) => `${number(seconds / 60, 1)} min`;
+  tiles("tiles-platform", [
+    ["Builds", fmt.int(runs.reduce((sum, r) => sum + r.runs, 0))],
+    ["Latest day, mean", minutes(latest.avg_run_seconds)],
+    ["Longest build", minutes(Math.max(...runs.map((r) => r.max_run_seconds)))],
+  ]);
+  const byDay = { xLabel: (r) => dayLabel(r.run_date), xName: "Day", format: fmt.int, axis: fmt.int, yName: "Seconds" };
+  lineChart(document.getElementById("chart-run-mean"), { ...byDay, rows: runs, title: "Mean build time per day, seconds", y: (r) => r.avg_run_seconds });
+  lineChart(document.getElementById("chart-run-max"), { ...byDay, rows: runs, title: "Longest build per day, seconds", y: (r) => r.max_run_seconds });
+  if (p.bytes_billed) {
+    const gib = (v) => number(v, 2);
+    const figure = document.getElementById("chart-bytes");
+    figure.hidden = false;
+    lineChart(figure, {
+      ...byDay,
+      rows: p.bytes_billed,
+      title: "BigQuery bytes billed per day, GiB",
+      note: "All dbt jobs of the day: prod deploys, the Airflow replay and pull requests.",
+      y: (r) => r.gib,
+      format: gib,
+      axis: gib,
+      yName: "GiB billed",
+    });
+  }
+}
+
+// A file the export did not write (no cost mart on DuckDB, a failed export) leaves its part hidden
+async function loadPlatform(db, conn) {
+  const queries = await (await fetch("platform_queries.json")).json();
+  const loaded = {};
+  for (const [name, sql] of Object.entries(queries)) {
+    const url = new URL(`data/${name}.parquet`, location.href).href;
+    if (!(await fetch(url, { method: "HEAD" })).ok) continue;
+    await db.registerFileURL(`${name}.parquet`, url, duckdb.DuckDBDataProtocol.HTTP, false);
+    loaded[name] = plain(await conn.query(sql));
+  }
+  return loaded;
+}
+
 async function startEngine() {
   const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
   const script = URL.createObjectURL(new Blob([`importScripts("${bundle.mainWorker}");`], { type: "text/javascript" }));
@@ -285,7 +334,7 @@ async function startEngine() {
   for (const name of TABLES) {
     await db.registerFileURL(`${name}.parquet`, new URL(`data/${name}.parquet`, location.href).href, duckdb.DuckDBDataProtocol.HTTP, false);
   }
-  return db.connect();
+  return { db, conn: await db.connect() };
 }
 
 const plain = (table) => table.toArray().map((row) => Object.fromEntries(
@@ -295,7 +344,7 @@ const plain = (table) => table.toArray().map((row) => Object.fromEntries(
 async function main() {
   const started = performance.now();
   const queries = await (await fetch("queries.json")).json();
-  const conn = await startEngine();
+  const { db, conn } = await startEngine();
   const statements = {};
   for (const [name, sql] of Object.entries(queries)) statements[name] = await conn.prepare(sql);
   const content = document.getElementById("content");
@@ -317,10 +366,20 @@ async function main() {
     button.addEventListener("click", () => load(id));
   }
   await load("all");
+  let platform = {};
+  try {
+    platform = await loadPlatform(db, conn);
+    renderPlatform(platform);
+  } catch (error) {
+    console.error(error); // the order pages stay up
+  }
   let resize;
   addEventListener("resize", () => {
     clearTimeout(resize);
-    resize = setTimeout(() => render(data), 150);
+    resize = setTimeout(() => {
+      render(data);
+      renderPlatform(platform);
+    }, 150);
   });
   statusEl.textContent = `Queried in your browser in ${((performance.now() - started) / 1000).toFixed(1)} s.`;
   document.body.dataset.ready = "true";

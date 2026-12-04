@@ -1073,7 +1073,7 @@ jobs:
           SCOPE: ${{ steps.scope.outputs.scope }}
           FULL_REFRESH: ${{ inputs.full_refresh && '--full-refresh' || '' }}
         run: |
-          args=(--target prod --exclude-resource-type unit_test --exclude package:elementary +fct_dbt_job_costs fct_slo_daily)
+          args=(--target prod --exclude-resource-type unit_test --exclude package:elementary +fct_dbt_job_costs fct_slo_daily fct_run_duration_daily)
           if [ "$SCOPE" = slim ]; then
             args+=(--select state:modified+ --state ../prod-state)
             selected=$(uv run dbt ls "${args[@]}" --output name -q)
@@ -1093,10 +1093,11 @@ jobs:
       # The model ignores --full-refresh (its rows outlive the 180 days of history).
       # The SLO model (D111) rides along: it reads Elementary's run history, which the
       # build above just completed, and must be rebuilt on every deploy, slim or not.
+      # The same holds for the run time mart (#342), published by the steps below.
       - name: dbt build (job costs, target prod)
         working-directory: transform
         run: |
-          uv run dbt build --target prod --select +fct_dbt_job_costs fct_slo_daily --exclude-resource-type unit_test \
+          uv run dbt build --target prod --select +fct_dbt_job_costs fct_slo_daily fct_run_duration_daily --exclude-resource-type unit_test \
             --vars '{disable_dbt_artifacts_autoupload: true, disable_run_results: true, disable_tests_results: true, disable_dbt_invocation_autoupload: true}'
 
       # After the full build that followed an apply: no table prod builds may still
@@ -1167,6 +1168,20 @@ jobs:
           uv run python data-product/build_site.py _site/data-product
           # Static dashboard at /dashboard/, built by this run's DuckDB job (D102)
           gh run download "$GITHUB_RUN_ID" --name static-dashboard --dir _site/dashboard
+
+      # "Run time trend" of the static dashboard (#431): operational data, so from prod,
+      # with the Streamlit page's SQL. Optional: without the files the page hides the section.
+      - name: Static dashboard run time trend
+        id: run_time
+        continue-on-error: true
+        env:
+          DASHBOARD_BACKEND: bigquery
+        run: uv run python dashboard/static_site/export_run_time.py _site/dashboard | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Static dashboard run time trend warning
+        if: steps.run_time.outcome == 'failure'
+        run: |
+          echo "::warning::Run time export failed: /dashboard/ is published without that section"
 
       # SLO page at /slo/ (D111): freshness and quality from the `fct_slo_daily` model
       # just built, deploy availability from this workflow's runs on main. Optional like

@@ -1381,3 +1381,10 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - Decision: an SLO that was `burning` or `exhausted` in the previous `data.json` and is `ok` now goes into the same job output (`alerts`) with state `ok`; `notify_slo.py` sends it as its own email, "SLO: Recovered: …", in the same layout. No workflow change. Only `ok` counts: `no data` proves nothing, and without a readable previous report there is no known alert to end.
 - Checked 2026-12-04 against the live `data.json` (delivery replaced by a capture): previous `exhausted`, current `ok` gives one email; previous `ok`, current `ok` gives none.
 - Limits: an SLO that passes through `no data` between flagged and `ok` gets no recovery email. Not seen in a real deploy yet, nor delivered over SMTP.
+
+## D150 · 2026-12-04 · Static dashboard: "Run time trend" from prod, exported by the deploy (#431)
+- Problem: the page of D146 was only in Streamlit. The static dashboard is built from the DuckDB marts in CI (D102), which hold the runs of one CI job, not the prod history.
+- Decision: this one section is read from prod BigQuery by `deploy-prod` (`export_run_time.py`), with the same SQL as the Streamlit page (`dashboard/run_time.py`). An exception to D102 for operational data: two small queries per deploy, and the script comes from the checkout, not from the artifact. The Olist aggregates are still built from DuckDB.
+- The export is optional (`continue-on-error`): without the files the page hides the section, and the bytes chart alone is hidden where there is no cost mart (DuckDB).
+- The numbers are as of the last deploy; Streamlit reads the mart live (cached for an hour), so the two can differ between deploys.
+- `fct_run_duration_daily` now rides in the job-costs step: the main prod build rebuilt it only when full or when the model changed, although D146 meant every deploy.

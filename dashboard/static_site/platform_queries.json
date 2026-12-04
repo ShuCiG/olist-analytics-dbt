@@ -1,0 +1,4 @@
+{
+  "run_time": "select run_date, runs, avg_run_seconds, max_run_seconds from 'run_time.parquet' order by run_date",
+  "bytes_billed": "select run_date, gib from 'bytes_billed.parquet' order by run_date"
+}
