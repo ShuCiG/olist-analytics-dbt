@@ -41,7 +41,7 @@ GROUP_SIZE = {
     "review_scores": "orders",
     "retention": "customers",
 }
-PAGE_FILES = ("index.html", "page.js", "page.css", "queries.json")
+PAGE_FILES = ("index.html", "page.js", "page.css", "queries.json", "platform_queries.json")
 DATA_NOTICE = """\
 Aggregates derived from the Brazilian E-Commerce Public Dataset by Olist
 https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce

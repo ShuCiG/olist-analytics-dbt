@@ -818,7 +818,7 @@ division by zero): [docs/tsql-spark-differences.md](docs/tsql-spark-differences.
 A [static page on GitHub Pages](https://shucig.github.io/olist-analytics-dbt/dashboard/) shows the main KPIs and
 charts with no app to wake up and no BigQuery read: the browser queries 11 KB of Parquet aggregates with DuckDB-WASM.
 CI builds them from the DuckDB marts, publishes aggregates only (no row under 10 orders or people), and a test holds
-every KPI to the semantic layer metrics in all three periods the page offers. The first visit downloads about 7.5 MB
+every KPI to the semantic layer metrics in all three periods the page offers. The one exception is the run time trend section: the deploy reads it from prod BigQuery ([D150](docs/DECISIONS.md)). The first visit downloads about 7.5 MB
 of query engine from public CDNs, cached afterwards ([D102](docs/DECISIONS.md)). Data:
 [Olist on Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce),
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/); the aggregates are shared under the same licence.

@@ -47,6 +47,16 @@
       <figure id="chart-value"></figure>
     </div>
   </section>
+  <section id="platform" hidden>
+    <h2>Run time trend</h2>
+    <p class="note" id="platform-note"></p>
+    <div class="tiles" id="tiles-platform"></div>
+    <div class="charts">
+      <figure id="chart-run-mean"></figure>
+      <figure id="chart-run-max"></figure>
+      <figure id="chart-bytes" hidden></figure>
+    </div>
+  </section>
 </main>
 <footer>
   <p>Data: <a href="https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce">Brazilian E-Commerce Public Dataset by Olist</a>,
@@ -54,6 +64,7 @@
     Orders aggregated by period, month, category, payment method, state and review score;
     the <a href="data/NOTICE.txt">aggregates</a> are shared under the same licence, for non-commercial use.</p>
   <p>Built by CI from the dbt marts on DuckDB. KPIs are tested equal to the semantic layer metrics.
+    The run time trend is operational data of the prod warehouse, read at deploy time.
     <a href="https://github.com/ShuCiG/olist-analytics-dbt">Source</a> ·
     <a href="../">dbt docs</a> ·
     <a href="../data-product/">Data product</a></p>

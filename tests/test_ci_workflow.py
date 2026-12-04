@@ -143,6 +143,17 @@ def _gcp_auth(job: dict) -> list[dict]:
     return [s for s in job.get("steps", []) if s.get("uses", "").startswith("google-github-actions/auth@")]
 
 
+def test_run_time_trend_is_exported_from_prod_after_the_marts_and_cannot_block_the_deploy() -> None:
+    steps = _jobs()["deploy-prod"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    export = steps[names.index("Static dashboard run time trend")]
+    costs = names.index("dbt build (job costs, target prod)")
+    assert "fct_run_duration_daily" in steps[costs]["run"], "rebuilt on slim deploys too"
+    assert costs < names.index("Prepare docs site") < names.index(export["name"])
+    assert export["env"]["DASHBOARD_BACKEND"] == "bigquery"
+    assert export["continue-on-error"] is True
+
+
 def test_static_dashboard_is_built_without_bigquery_and_published_by_the_deploy() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     build = jobs["dbt-build"]

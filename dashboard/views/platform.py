@@ -1,12 +1,9 @@
-import datetime as dt
-
 import charts
+import run_time
 import streamlit as st
 import warehouse
+from run_time import DAYS
 from warehouse import query
-
-DAYS = 30
-GIB = 1024**3
 
 st.title("Run time trend")
 st.caption(
@@ -18,13 +15,7 @@ st.caption(
     "in the sidebar don't apply here."
 )
 
-since = dt.date.today() - dt.timedelta(days=DAYS)
-runs = query(f"""
-    select run_date, runs, avg_run_seconds, max_run_seconds
-    from {warehouse.run_duration_table()}
-    where run_date >= date '{since.isoformat()}'
-    order by run_date
-""")
+runs = query(run_time.runs_sql())
 
 if runs.empty:
     st.info(f"No timed dbt builds in the last {DAYS} days yet: the next build fills the table.")
@@ -43,13 +34,7 @@ charts.line(runs, "max_run_seconds", "Seconds", ",.0f", x="run_date", x_fmt="%d 
 
 # BigQuery bytes billed per day: the cost mart exists only there
 if warehouse.BACKEND == "bigquery":
-    billed = query(f"""
-        select created_date as run_date, sum(bytes_billed) / {GIB} as gib
-        from {warehouse.costs_table()}
-        where created_date >= date '{since.isoformat()}'
-        group by 1
-        order by 1
-    """)
+    billed = query(run_time.billed_sql())
     st.subheader("BigQuery bytes billed per day")
     if billed.empty:
         st.info("No dbt jobs in the cost mart for this period yet.")
