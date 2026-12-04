@@ -137,6 +137,73 @@ def recovered(current: list[dict[str, Any]], previous: dict[str, Any] | None) ->
     return [s for s in current if s["state"] == "ok" and before.get(s["key"]) in SEVERITY]
 
 
+# Run time creep (#432, D151): not an SLO (no promise to a consumer, no budget), but the
+# deploy reports and mails it the same way. The rule itself is in the dbt model
+# `fct_run_duration_daily` (`is_creeping`); here only its latest row is judged.
+
+RunTimeRow = tuple[date, float, float | None, bool]  # day, recent, baseline, is_creeping
+
+
+def run_time_status(row: RunTimeRow | None) -> dict[str, Any]:
+    """The latest day of the model as `creeping`, `ok` or `no data` (no baseline yet)."""
+    day, recent, baseline, creeping = row or (None, None, None, False)
+    state = "no data" if baseline is None else "creeping" if creeping else "ok"
+    return {
+        "key": "run_time",
+        "state": state,
+        "run_date": day.isoformat() if day else None,
+        "recent_seconds": recent,
+        "baseline_seconds": baseline,
+    }
+
+
+def run_time_change(current: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`current` when it calls for an email: the curve started to creep, or is back.
+
+    As with the SLOs, a state that stays sends nothing, and without a readable previous
+    report a creeping curve counts as new.
+    """
+    try:
+        before = str(previous["run_time"]["state"])  # type: ignore[index]
+    except (TypeError, KeyError):
+        before = ""
+    state = str(current["state"])
+    started = state == "creeping" and before != "creeping"
+    ended = state == "ok" and before == "creeping"
+    return current if started or ended else None
+
+
+def describe_run_time(r: dict[str, Any]) -> str:
+    if r["state"] == "no data":
+        return "Not enough days with builds to compare yet."
+    recent, baseline = float(r["recent_seconds"]), float(r["baseline_seconds"])
+    change = f" ({(recent / baseline - 1) * 100:+.0f}%)" if baseline else ""
+    return (
+        f"dbt build, longest run of a day, median of the last 7 days with builds to {r['run_date']}: "
+        f"{recent:.0f} s against a baseline of {baseline:.0f} s{change}"
+    )
+
+
+def run_time_email(
+    entry: dict[str, Any] | None, prefix: str, links: list[tuple[str, str]], footer: str
+) -> tuple[str, str] | None:
+    """(subject, html) for a run time entry (`run_time_status`), or None without one."""
+    if not entry:
+        return None
+    creeping = entry["state"] == "creeping"
+    title = "Run time above its normal" if creeping else "Recovered: run time"
+    intro = (
+        "The daily dbt build takes more than 15% (and at least 10 s) longer than it did over "
+        "the weeks before. No single run need be slow for this."
+        if creeping
+        else "The daily dbt build time was above its normal at the last deploy. It is within it again."
+    )
+    items = [("slower" if creeping else "ok", describe_run_time(entry), "run time")]
+    body = email_html.findings(items, "SLO")
+    html = email_html.page("SLO", title, intro, body, links=links, footer=footer)
+    return f"{prefix} SLO: {title}", html
+
+
 def percent(share: float | None, digits: int = 1) -> str:
     return "n/a" if share is None else f"{share * 100:.{digits}f}%"
 

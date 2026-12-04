@@ -17,7 +17,9 @@ Writes <out>/index.html and <out>/data.json. In GitHub Actions it also sets the 
 output `alerts` (JSON list of the SLOs that call for an email, for job `notify-slo`):
 the flagged ones whose state is new or worse than in `--previous` (the data.json of the
 last deploy, a URL or a file), so a state that stays does not repeat the email (#401),
-and the ones that were flagged there and are `ok` now (#429).
+and the ones that were flagged there and are `ok` now (#429). The run time curve
+(`marts.fct_run_duration_daily`, #432) adds an entry with key `run_time` when it
+starts to creep above its normal, and one when it is back.
 """
 
 import argparse
@@ -39,6 +41,8 @@ from alerting import slo  # noqa: E402
 
 WORKFLOW = "ci-cd.yml"
 FACT = "marts.fct_slo_daily"
+RUN_TIME = "marts.fct_run_duration_daily"
+RUN_TIME_COLUMNS = "run_date, recent_run_seconds, baseline_run_seconds, is_creeping"
 
 
 def load_site():
@@ -90,6 +94,25 @@ def model_rows_duckdb(path: str, since: date) -> list[tuple[date, str, int, int]
         con.close()
 
 
+def run_time_row_bigquery() -> slo.RunTimeRow | None:
+    from google.cloud import bigquery
+
+    project = os.environ.get("GCP_PROJECT_ID", "olist-analytics-dbt-472315")
+    client = bigquery.Client(project=project, location="EU")
+    query = f"select {RUN_TIME_COLUMNS} from `{project}.{RUN_TIME}` order by run_date desc limit 1"
+    return next((tuple(r.values()) for r in client.query(query).result()), None)  # type: ignore[return-value]
+
+
+def run_time_row_duckdb(path: str) -> slo.RunTimeRow | None:
+    import duckdb
+
+    con = duckdb.connect(path, read_only=True)
+    try:
+        return con.execute(f"select {RUN_TIME_COLUMNS} from {RUN_TIME} order by run_date desc limit 1").fetchone()
+    finally:
+        con.close()
+
+
 def deploy_runs(since: date) -> list[dict[str, Any]]:
     out = subprocess.run(
         ["gh", "run", "list", "--workflow", WORKFLOW, "--branch", "main", "--status", "completed",
@@ -113,7 +136,8 @@ def deploy_events(runs: list[dict[str, Any]]) -> slo.Daily:
 
 
 def build_report(
-    config: dict[str, Any], rows: list[tuple[date, str, int, int]], runs: list[dict[str, Any]], today: date, now: str
+    config: dict[str, Any], rows: list[tuple[date, str, int, int]], runs: list[dict[str, Any]], today: date, now: str,
+    run_time: slo.RunTimeRow | None = None,
 ) -> dict[str, Any]:
     events: dict[str, slo.Daily] = {key: [] for key in config["slos"]}
     for day, key, good, total in rows:
@@ -132,6 +156,7 @@ def build_report(
         "today": today.isoformat(),
         "slos": [s.as_dict() for s in statuses],
         "alerts": [s.as_dict(daily=False) for s in slo.alerts(statuses)],
+        "run_time": slo.run_time_status(run_time),
     }
 
 
@@ -149,7 +174,9 @@ def main() -> None:
     rows = model_rows_duckdb(args.duckdb, since) if args.duckdb else model_rows_bigquery(since)
     runs = json.loads(args.runs.read_text(encoding="utf-8")) if args.runs else deploy_runs(since)
 
-    report = build_report(config, rows, runs, args.today, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
+    run_time = run_time_row_duckdb(args.duckdb) if args.duckdb else run_time_row_bigquery()
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    report = build_report(config, rows, runs, args.today, now, run_time)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "data.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     (args.out / "index.html").write_text(load_site().render(report, config), encoding="utf-8")
@@ -161,9 +188,12 @@ def main() -> None:
     current = [{k: v for k, v in s.items() if k != "daily"} for s in report["slos"]]
     back = slo.recovered(current, previous)
     print(f"{len(report['alerts'])} SLO(s) flagged, {len(flagged)} new or worse, {len(back)} recovered")
+    creep = slo.run_time_change(report["run_time"], previous)
+    print(f"Run time: {report['run_time']['state']}. {slo.describe_run_time(report['run_time'])}")
+    entries = flagged + back + ([creep] if creep else [])
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as f:
-            f.write(f"alerts={json.dumps(flagged + back, separators=(',', ':'))}\n")
+            f.write(f"alerts={json.dumps(entries, separators=(',', ':'))}\n")
 
 
 if __name__ == "__main__":

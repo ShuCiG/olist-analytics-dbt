@@ -70,3 +70,12 @@ data_tests:
       Frankfurter) and the ingest log, then rerun the ingest.
     config:
       meta: {alert_unit: orders}
+
+  - name: assert_run_time_not_creeping
+    description: >-
+      The daily dbt build has become slower than its normal: the median of the last 7 days
+      with builds is more than 15% (and 10 s) above that of the weeks before. Look at the run
+      time page for the day it started and at what was added to the project or the data then.
+      The check passes or fails once per build, so it counts one failure.
+    config:
+      meta: {alert_unit: days, decision: D151}

@@ -145,7 +145,10 @@ models:
       longest wall time. A build's wall time runs from the first node's compile start
       to the last node's execution end. Shows the trend as the generated feed grows
       (D116); BigQuery bytes billed per day come from `fct_dbt_job_costs`. Rebuilt in
-      full on every prod deploy.
+      full on every prod deploy. Also says whether the curve crept away from its
+      normal (#432): the median of the longest builds of the last 7 days with builds
+      against that of up to 28 such days before them (at least 7); read by the test
+      `assert_run_time_not_creeping` and by the deploy's SLO report, which emails.
     config:
       contract:
         enforced: true
@@ -182,6 +185,23 @@ models:
           - dbt_utils.accepted_range:
               arguments:
                 min_value: 0
+      - name: recent_run_seconds
+        description: >
+          Median of `max_run_seconds` over this day and the 6 days with builds
+          before it (fewer at the start of the history).
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+        data_tests: [not_null]
+      - name: baseline_run_seconds
+        description: >
+          Median of `max_run_seconds` over up to 28 days with builds before the
+          recent 7; null with fewer than 7 of them (nothing to compare with).
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+      - name: is_creeping
+        description: >
+          The recent median is more than 15 % and at least 10 seconds above the
+          baseline; false without a baseline.
+        data_type: boolean
+        data_tests: [not_null]
 
 unit_tests:
   - name: test_fct_run_duration_daily
@@ -210,6 +230,156 @@ unit_tests:
       rows:
         - {run_date: 2026-01-05, runs: 2, avg_run_seconds: 120, max_run_seconds: 180}
         - {run_date: 2026-01-06, runs: 1, avg_run_seconds: 120, max_run_seconds: 120}
+
+  - name: test_fct_run_duration_daily_creep
+    model: fct_run_duration_daily
+    description: >
+      A 30 % creep over 14 days after 7 flat days is flagged (#432).
+    given:
+      - input: ref('elementary', 'dbt_invocations')
+        rows:
+          - {invocation_id: b00, command: build}
+          - {invocation_id: b01, command: build}
+          - {invocation_id: b02, command: build}
+          - {invocation_id: b03, command: build}
+          - {invocation_id: b04, command: build}
+          - {invocation_id: b05, command: build}
+          - {invocation_id: b06, command: build}
+          - {invocation_id: b07, command: build}
+          - {invocation_id: b08, command: build}
+          - {invocation_id: b09, command: build}
+          - {invocation_id: b10, command: build}
+          - {invocation_id: b11, command: build}
+          - {invocation_id: b12, command: build}
+          - {invocation_id: b13, command: build}
+          - {invocation_id: b14, command: build}
+          - {invocation_id: b15, command: build}
+          - {invocation_id: b16, command: build}
+          - {invocation_id: b17, command: build}
+          - {invocation_id: b18, command: build}
+          - {invocation_id: b19, command: build}
+          - {invocation_id: b20, command: build}
+      - input: ref('elementary', 'dbt_run_results')
+        rows:
+          - {invocation_id: b00, compile_started_at: '2026-01-01T10:00:00.000000Z', execute_completed_at: '2026-01-01T10:01:40.000000Z'}
+          - {invocation_id: b01, compile_started_at: '2026-01-02T10:00:00.000000Z', execute_completed_at: '2026-01-02T10:01:40.000000Z'}
+          - {invocation_id: b02, compile_started_at: '2026-01-03T10:00:00.000000Z', execute_completed_at: '2026-01-03T10:01:40.000000Z'}
+          - {invocation_id: b03, compile_started_at: '2026-01-04T10:00:00.000000Z', execute_completed_at: '2026-01-04T10:01:40.000000Z'}
+          - {invocation_id: b04, compile_started_at: '2026-01-05T10:00:00.000000Z', execute_completed_at: '2026-01-05T10:01:40.000000Z'}
+          - {invocation_id: b05, compile_started_at: '2026-01-06T10:00:00.000000Z', execute_completed_at: '2026-01-06T10:01:40.000000Z'}
+          - {invocation_id: b06, compile_started_at: '2026-01-07T10:00:00.000000Z', execute_completed_at: '2026-01-07T10:01:40.000000Z'}
+          - {invocation_id: b07, compile_started_at: '2026-01-08T10:00:00.000000Z', execute_completed_at: '2026-01-08T10:01:42.000000Z'}
+          - {invocation_id: b08, compile_started_at: '2026-01-09T10:00:00.000000Z', execute_completed_at: '2026-01-09T10:01:44.000000Z'}
+          - {invocation_id: b09, compile_started_at: '2026-01-10T10:00:00.000000Z', execute_completed_at: '2026-01-10T10:01:46.000000Z'}
+          - {invocation_id: b10, compile_started_at: '2026-01-11T10:00:00.000000Z', execute_completed_at: '2026-01-11T10:01:49.000000Z'}
+          - {invocation_id: b11, compile_started_at: '2026-01-12T10:00:00.000000Z', execute_completed_at: '2026-01-12T10:01:51.000000Z'}
+          - {invocation_id: b12, compile_started_at: '2026-01-13T10:00:00.000000Z', execute_completed_at: '2026-01-13T10:01:53.000000Z'}
+          - {invocation_id: b13, compile_started_at: '2026-01-14T10:00:00.000000Z', execute_completed_at: '2026-01-14T10:01:55.000000Z'}
+          - {invocation_id: b14, compile_started_at: '2026-01-15T10:00:00.000000Z', execute_completed_at: '2026-01-15T10:01:57.000000Z'}
+          - {invocation_id: b15, compile_started_at: '2026-01-16T10:00:00.000000Z', execute_completed_at: '2026-01-16T10:01:59.000000Z'}
+          - {invocation_id: b16, compile_started_at: '2026-01-17T10:00:00.000000Z', execute_completed_at: '2026-01-17T10:02:01.000000Z'}
+          - {invocation_id: b17, compile_started_at: '2026-01-18T10:00:00.000000Z', execute_completed_at: '2026-01-18T10:02:04.000000Z'}
+          - {invocation_id: b18, compile_started_at: '2026-01-19T10:00:00.000000Z', execute_completed_at: '2026-01-19T10:02:06.000000Z'}
+          - {invocation_id: b19, compile_started_at: '2026-01-20T10:00:00.000000Z', execute_completed_at: '2026-01-20T10:02:08.000000Z'}
+          - {invocation_id: b20, compile_started_at: '2026-01-21T10:00:00.000000Z', execute_completed_at: '2026-01-21T10:02:10.000000Z'}
+    expect:
+      rows:
+        - {run_date: 2026-01-01, is_creeping: false}
+        - {run_date: 2026-01-02, is_creeping: false}
+        - {run_date: 2026-01-03, is_creeping: false}
+        - {run_date: 2026-01-04, is_creeping: false}
+        - {run_date: 2026-01-05, is_creeping: false}
+        - {run_date: 2026-01-06, is_creeping: false}
+        - {run_date: 2026-01-07, is_creeping: false}
+        - {run_date: 2026-01-08, is_creeping: false}
+        - {run_date: 2026-01-09, is_creeping: false}
+        - {run_date: 2026-01-10, is_creeping: false}
+        - {run_date: 2026-01-11, is_creeping: false}
+        - {run_date: 2026-01-12, is_creeping: false}
+        - {run_date: 2026-01-13, is_creeping: false}
+        - {run_date: 2026-01-14, is_creeping: false}
+        - {run_date: 2026-01-15, is_creeping: false}
+        - {run_date: 2026-01-16, is_creeping: false}
+        - {run_date: 2026-01-17, is_creeping: true}
+        - {run_date: 2026-01-18, is_creeping: true}
+        - {run_date: 2026-01-19, is_creeping: true}
+        - {run_date: 2026-01-20, is_creeping: true}
+        - {run_date: 2026-01-21, is_creeping: true}
+
+  - name: test_fct_run_duration_daily_flat
+    model: fct_run_duration_daily
+    description: >
+      A flat curve with noise and single outliers is never flagged.
+    given:
+      - input: ref('elementary', 'dbt_invocations')
+        rows:
+          - {invocation_id: b00, command: build}
+          - {invocation_id: b01, command: build}
+          - {invocation_id: b02, command: build}
+          - {invocation_id: b03, command: build}
+          - {invocation_id: b04, command: build}
+          - {invocation_id: b05, command: build}
+          - {invocation_id: b06, command: build}
+          - {invocation_id: b07, command: build}
+          - {invocation_id: b08, command: build}
+          - {invocation_id: b09, command: build}
+          - {invocation_id: b10, command: build}
+          - {invocation_id: b11, command: build}
+          - {invocation_id: b12, command: build}
+          - {invocation_id: b13, command: build}
+          - {invocation_id: b14, command: build}
+          - {invocation_id: b15, command: build}
+          - {invocation_id: b16, command: build}
+          - {invocation_id: b17, command: build}
+          - {invocation_id: b18, command: build}
+          - {invocation_id: b19, command: build}
+          - {invocation_id: b20, command: build}
+      - input: ref('elementary', 'dbt_run_results')
+        rows:
+          - {invocation_id: b00, compile_started_at: '2026-01-01T10:00:00.000000Z', execute_completed_at: '2026-01-01T10:01:40.000000Z'}
+          - {invocation_id: b01, compile_started_at: '2026-01-02T10:00:00.000000Z', execute_completed_at: '2026-01-02T10:01:44.000000Z'}
+          - {invocation_id: b02, compile_started_at: '2026-01-03T10:00:00.000000Z', execute_completed_at: '2026-01-03T10:01:37.000000Z'}
+          - {invocation_id: b03, compile_started_at: '2026-01-04T10:00:00.000000Z', execute_completed_at: '2026-01-04T10:01:41.000000Z'}
+          - {invocation_id: b04, compile_started_at: '2026-01-05T10:00:00.000000Z', execute_completed_at: '2026-01-05T10:01:39.000000Z'}
+          - {invocation_id: b05, compile_started_at: '2026-01-06T10:00:00.000000Z', execute_completed_at: '2026-01-06T10:02:20.000000Z'}
+          - {invocation_id: b06, compile_started_at: '2026-01-07T10:00:00.000000Z', execute_completed_at: '2026-01-07T10:01:40.000000Z'}
+          - {invocation_id: b07, compile_started_at: '2026-01-08T10:00:00.000000Z', execute_completed_at: '2026-01-08T10:01:36.000000Z'}
+          - {invocation_id: b08, compile_started_at: '2026-01-09T10:00:00.000000Z', execute_completed_at: '2026-01-09T10:01:43.000000Z'}
+          - {invocation_id: b09, compile_started_at: '2026-01-10T10:00:00.000000Z', execute_completed_at: '2026-01-10T10:01:40.000000Z'}
+          - {invocation_id: b10, compile_started_at: '2026-01-11T10:00:00.000000Z', execute_completed_at: '2026-01-11T10:01:38.000000Z'}
+          - {invocation_id: b11, compile_started_at: '2026-01-12T10:00:00.000000Z', execute_completed_at: '2026-01-12T10:01:42.000000Z'}
+          - {invocation_id: b12, compile_started_at: '2026-01-13T10:00:00.000000Z', execute_completed_at: '2026-01-13T10:01:00.000000Z'}
+          - {invocation_id: b13, compile_started_at: '2026-01-14T10:00:00.000000Z', execute_completed_at: '2026-01-14T10:01:41.000000Z'}
+          - {invocation_id: b14, compile_started_at: '2026-01-15T10:00:00.000000Z', execute_completed_at: '2026-01-15T10:01:40.000000Z'}
+          - {invocation_id: b15, compile_started_at: '2026-01-16T10:00:00.000000Z', execute_completed_at: '2026-01-16T10:01:39.000000Z'}
+          - {invocation_id: b16, compile_started_at: '2026-01-17T10:00:00.000000Z', execute_completed_at: '2026-01-17T10:01:43.000000Z'}
+          - {invocation_id: b17, compile_started_at: '2026-01-18T10:00:00.000000Z', execute_completed_at: '2026-01-18T10:01:37.000000Z'}
+          - {invocation_id: b18, compile_started_at: '2026-01-19T10:00:00.000000Z', execute_completed_at: '2026-01-19T10:01:40.000000Z'}
+          - {invocation_id: b19, compile_started_at: '2026-01-20T10:00:00.000000Z', execute_completed_at: '2026-01-20T10:02:30.000000Z'}
+          - {invocation_id: b20, compile_started_at: '2026-01-21T10:00:00.000000Z', execute_completed_at: '2026-01-21T10:01:41.000000Z'}
+    expect:
+      rows:
+        - {run_date: 2026-01-01, is_creeping: false}
+        - {run_date: 2026-01-02, is_creeping: false}
+        - {run_date: 2026-01-03, is_creeping: false}
+        - {run_date: 2026-01-04, is_creeping: false}
+        - {run_date: 2026-01-05, is_creeping: false}
+        - {run_date: 2026-01-06, is_creeping: false}
+        - {run_date: 2026-01-07, is_creeping: false}
+        - {run_date: 2026-01-08, is_creeping: false}
+        - {run_date: 2026-01-09, is_creeping: false}
+        - {run_date: 2026-01-10, is_creeping: false}
+        - {run_date: 2026-01-11, is_creeping: false}
+        - {run_date: 2026-01-12, is_creeping: false}
+        - {run_date: 2026-01-13, is_creeping: false}
+        - {run_date: 2026-01-14, is_creeping: false}
+        - {run_date: 2026-01-15, is_creeping: false}
+        - {run_date: 2026-01-16, is_creeping: false}
+        - {run_date: 2026-01-17, is_creeping: false}
+        - {run_date: 2026-01-18, is_creeping: false}
+        - {run_date: 2026-01-19, is_creeping: false}
+        - {run_date: 2026-01-20, is_creeping: false}
+        - {run_date: 2026-01-21, is_creeping: false}
 
   - name: test_fct_slo_daily_quality
     model: fct_slo_daily
