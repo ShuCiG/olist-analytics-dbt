@@ -18,14 +18,15 @@ RUN pip install --no-cache-dir \
     sqlglot \
     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.12.txt"
 
-# soupsieve below 4.0.0 (CVE-2026-126190, DoS in the descendant combinator) comes with
-# the constraint file via beautifulsoup4 <- redshift_connector, in no repo lock file, so
-# Dependabot misses it (#300). Same version and hashes as the edr venv (kept in step by
-# hand); bs4 accepts it.
-COPY --chown=airflow: airflow/soupsieve-requirements.txt /tmp/soupsieve-requirements.txt
-RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/soupsieve-requirements.txt \
-    && python -c "import bs4; from soupsieve import select; print('bs4', bs4.__version__)" \
-    && rm /tmp/soupsieve-requirements.txt
+# Security pins for packages the base image and the constraint file bring in. They are in
+# no repo lock file on the Airflow side, so Dependabot misses them (#300, #452).
+# soupsieve below 4.0.0 (CVE-2026-126190, via beautifulsoup4 <- redshift_connector): same
+# version and hashes as the edr venv. filelock below 4.3.0 (lock races, file tampering):
+# same version and hashes as uv.lock. Both kept in step by hand.
+COPY --chown=airflow: airflow/security-requirements.txt /tmp/security-requirements.txt
+RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/security-requirements.txt \
+    && python -c "import bs4, filelock; from soupsieve import select; print('bs4', bs4.__version__, 'filelock', filelock.__version__)" \
+    && rm /tmp/security-requirements.txt
 
 # Scheduler fix: a deferred task whose trigger fires within seconds is not failed by
 # the stale executor success of its pre-deferral exit (#285, D115, apache/airflow#71580).
