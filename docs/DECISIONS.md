@@ -1397,3 +1397,32 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - Checked: dbt unit tests (30 % creep over 14 days after 7 flat days: flagged from day 17 of 21; flat curve with noise and outliers: never), pytest for the email transitions and the page, the model's SQL run on prod's history on BigQuery (1.7 MB processed, 20 MiB billed).
 - On the prod history the flag is on from 2026-11-09 to 2026-12-04: the longest daily build went from about 60 s to about 120 s. Thresholds of 15 to 30 % flag nearly the same days, so the first deploy after this change warns and mails once. The flag clears by itself when the baseline has caught up.
 - Limits: it says that the curve moved, not why (a larger project and slower queries look the same); a creep slower than 15 % per five weeks is never flagged; a median near the threshold can mail more than once; days are days with builds, so a window can span more calendar time than its count.
+
+## D152 · 2026-12-05 · End of an Airflow run with data: measured, no change (#447)
+- Problem: #341 reported `edr_report` at 17 min and `openlineage` at 9 min after the build, and `report` waits for `edr_report`. Since the generated feed ended (D116) the live runs build nothing, so nothing had measured the end of a run with data (D144).
+- Method: the scratch DAG of D143 (own DuckDB copy and dlt state, image 21fb4d0) with its own 1-slot pool, no schedule and a generated month on every run; four manual runs back to back, removed afterwards. Task times from the Airflow metadata database. DuckDB only: nothing here says anything about the BigQuery DAG.
+- Result, seconds. The first run had empty dbt caches (1336 s in all: producer 560, `edr_report` 511) and is left out.
+
+| Task | run 2 | run 3 | run 4 |
+|---|---|---|---|
+| `apply_deletions` | 14 | 14 | 10 |
+| `dlt_ingest` | 89 | 54 | 61 |
+| `has_new_orders` | 7 | 4 | 4 |
+| `elementary_tables` | 57 | 44 | 35 |
+| dbt producer | 341 | 374 | 271 |
+| `edr_report` | 265 | 278 | 264 |
+| `metric_drivers` | 19 | 26 | 22 |
+| `check_deletions` (skipped) | 2 | 2 | 3 |
+| `report` | 4 | 4 | 5 |
+| `openlineage` | 149 | 139 | 163 |
+| whole run | 833 | 836 | 695 |
+
+- Critical path: `apply_deletions`, `dlt_ingest`, `has_new_orders`, `elementary_tables`, the dbt producer, 10-25 s until the last node sensor ends, then `edr_report`, `metric_drivers` and `check_deletions` one after another in the 1-slot `duckdb` pool, then `report`. The order inside the pool varies (in run 3 `metric_drivers` went first and `edr_report` waited 27 s); the total is the sum either way. `openlineage` starts when the producer ends, is outside the pool and ends before `edr_report` does: not on the path. `trace_run` runs beside `report`.
+- `edr_report` is a third of a warm run (32-38 %). In it, 213-237 s are one macro, `elementary_cli.get_test_results` (30 days, up to 720 runs per test). Its SQL is cheap (14,260 test results in all, 8,318 in the window; queries of about 2 s inside a profiled call). The profile (one call alone, 135 s with profiler overhead) shows 874 thousand Jinja macro calls and 31 MB of JSON printed to stdout: the time is Python work per result row, so it grows with the number of test results in the window.
+- Levers, measured on the same copy with nothing else of the scratch DAG running:
+  - the macro alone, one run each: 30 days and 720 runs per test 58 and 92 s; `days_back` 7: 21 s; 5 runs per test: 10 s;
+  - the whole `edr report`: as in the DAG 367 s (before) and 284 s (after); `--executions-limit 10`: 169 s; `--days-back 7`: 123 s.
+  - Timings on this machine are noisy (the two baselines differ by 83 s), so the figures give the size of the effect, not its exact value. The reports built with a lever were compared by size only, not opened.
+- Decision: no change. The live runs build nothing and skip `edr_report`, so a shorter report would save nothing today, and both flags pay for it with less history in the report.
+- If the feed gives data again: `--days-back 7` or `--executions-limit` on `edr_report` in `airflow/dags/olist_elt.py` is the first thing to try.
+- Considered, not done: dropping `edr_report >> report` (the email would leave minutes earlier but link to the previous report for a while, and the run would not get shorter); building the report once a day instead of after every build; patching the macro in the image (a patch of a third-party package to re-check on every upgrade). Not checked: whether Elementary 0.26.2 changes this, which nested macro takes most of the calls, and the report step of the prod deploy (same `--days-back 30`).
