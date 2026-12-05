@@ -640,7 +640,7 @@ as FAILED next to the ones built before it ([D89](docs/DECISIONS.md)).
 *Marquez, BigQuery DAG, upstream of `fct_orders`: the dlt load (left) → raw tables → staging → intermediate → `fct_orders` → its child marts.*
 
 **Logs and traces:** the pipeline logs one JSON line per event (structlog: `run_id`, `trace_id`, `stage`, `model`, `layer`, `duration_s`)
-and one run is one OpenTelemetry trace: spans for the stages `load`, `transform`, `tests` and `publish`, and a span per dbt model and
+and one run is one OpenTelemetry trace (in Airflow also a span per task with its pool and queue wait): spans for the stages `load`, `transform`, `tests` and `publish`, and a span per dbt model and
 test built from the timings in `run_results.json`. The Airflow stack sends them to Jaeger; CI writes the same spans of its full build
 into the [status page](https://shucig.github.io/olist-analytics-dbt/status/), next to the trace id and the span of each warning
 ([D143](docs/DECISIONS.md)).

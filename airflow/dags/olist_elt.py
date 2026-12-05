@@ -514,7 +514,7 @@ def build_dag(wh: Warehouse) -> DAG:
         # per model and test from the producer's results (copied by stash_dbt_results),
         # then the root span. After everything that has a span (also after failures),
         # beside `report`. A run whose dbt step was skipped has no new results: only the
-        # root span is written.
+        # root span is written. Task spans (queue and pool wait) in every case.
         trace_run = BashOperator(
             task_id="trace_run",
             bash_command=(
@@ -524,7 +524,14 @@ def build_dag(wh: Warehouse) -> DAG:
                 " --run-start {{ dag_run.start_date.isoformat() }}"
             ),
             cwd=str(PROJECT_DIR),
-            env={**wh.env, **TRACE_ENV},
+            # The last three: a span per task with its waits, read from the REST API (#433)
+            env={
+                **wh.env,
+                **TRACE_ENV,
+                "AIRFLOW_DAG_ID": "{{ dag.dag_id }}",
+                "AIRFLOW_RUN_ID": "{{ run_id }}",
+                "OLIST_AIRFLOW_API": os.environ.get("OLIST_AIRFLOW_API", "http://airflow-apiserver:8080"),
+            },
             append_env=True,
             trigger_rule=TriggerRule.ALL_DONE,
         )

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from observability import cli, dbt_trace, logs, tracing
+from observability import cli, dbt_trace, logs, task_trace, tracing
 
 RUN_RESULTS = {
     "results": [
@@ -170,3 +170,63 @@ def test_image_context_has_every_package_the_dags_run() -> None:
         used |= set(re.findall(r"-m ([a-z_]+)\.", dag.read_text(encoding="utf-8")))
     assert {"observability", "alerting"} <= used, "the pattern no longer finds the packages: fix the test"
     assert used <= allowed, f"not in the image build context: {sorted(used - allowed)}"
+
+
+def task(task_id: str, state: str, **stamps: str) -> dict:
+    times = {key: f"2026-11-30T10:00:{value}Z" for key, value in stamps.items()}
+    return {"task_id": task_id, "state": state, "try_number": 1, "pool": "duckdb", **times}
+
+
+def test_task_spans_show_pool_and_queue_wait(run_env: Path) -> None:
+    tasks = [
+        task("dlt_ingest", "success", scheduled_when="00", queued_when="04", start_date="05", end_date="20"),
+        task("report", "running", scheduled_when="20", queued_when="20", start_date="21"),
+        task("check_deletions", "skipped", end_date="22"),
+        task("dbt.x.test", "upstream_failed", end_date="23"),
+        task("dbt.y.run", "success", start_date="05", scheduled_when="10", queued_when="12", end_date="18"),
+        {"task_id": "not_reached", "state": None, "try_number": 0},
+        task("trace_run", "running", start_date="25"),
+    ]
+    now = dbt_trace.to_ns("2026-11-30T10:00:30Z")
+    assert task_trace.trace_tasks(tracing.provider(), tasks, now, skip=("trace_run",)) == 5
+
+    spans = spans_of(run_env)
+    by_name = {s["name"]: s for s in spans}
+    ingest = by_name["task dlt_ingest"]
+    assert ingest["parent_id"] == tracing.root_span_id_for("test-run-1")
+    assert ingest["attributes"]["pool_wait_s"] == 4.0 and ingest["attributes"]["queue_wait_s"] == 1.0
+    assert ingest["end_ns"] - ingest["start_ns"] == 20_000_000_000
+    children = {s["name"]: (s["end_ns"] - s["start_ns"]) / 1e9 for s in spans if s["parent_id"] == ingest["span_id"]}
+    assert children == {"pool_wait": 4.0, "queue_wait": 1.0, "run": 15.0}
+    sensor = by_name["task dbt.y.run"]
+    assert sensor["attributes"]["resumed"] and sensor["end_ns"] - sensor["start_ns"] == 13_000_000_000
+    assert {s["name"] for s in spans if s["parent_id"] == sensor["span_id"]} == {"resume_wait", "run"}
+    assert by_name["task report"]["end_ns"] == now
+    skipped = by_name["task check_deletions"]
+    assert skipped["start_ns"] == skipped["end_ns"] and skipped["status"] == "UNSET"
+    assert by_name["task dbt.x.test"]["status"] == "ERROR"
+
+
+def test_task_instances_are_read_page_by_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    urls: list[str] = []
+
+    def get_json(url: str, token: str | None = None) -> dict:
+        urls.append(url)
+        if url.endswith("/auth/token"):
+            return {"access_token": "t"}
+        assert token == "t"
+        offset = int(url.rsplit("offset=", 1)[1])
+        return {"total_entries": 150, "task_instances": [{"task_id": str(i)} for i in range(offset, min(offset + 100, 150))]}
+
+    monkeypatch.setattr(task_trace, "_get_json", get_json)
+    tasks = task_trace.fetch_task_instances("http://api:8080/", "dag", "manual__2026-11-30T10:00:00+00:00")
+    assert len(tasks) == 150 and len(urls) == 3
+    assert "/dagRuns/manual__2026-11-30T10%3A00%3A00%2B00%3A00/taskInstances?" in urls[1]
+
+
+def test_unreachable_api_keeps_the_root_span(run_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLIST_AIRFLOW_API", "http://127.0.0.1:1")
+    monkeypatch.setenv("AIRFLOW_DAG_ID", "dag")
+    monkeypatch.setenv("AIRFLOW_RUN_ID", "run")
+    assert cli.main(["dbt-trace", "--run-results", str(tmp_path / "no.json"), "--manifest", str(tmp_path / "no.json")]) == 0
+    assert [s["name"] for s in spans_of(run_env)] == [tracing.ROOT_NAME]
