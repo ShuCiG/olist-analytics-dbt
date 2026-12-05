@@ -192,7 +192,7 @@ for dag_id in sorted(EXPECTED & set(bag.dag_ids)):
         or dag.get_task("trace_run").trigger_rule != "all_done"
         or EDR_REPORT not in dag.get_task("trace_run").upstream_task_ids
         or "OLIST_RUN_KEY" not in (dag.get_task("dlt_ingest").env or {})
-        or "OLIST_RUN_KEY" not in (dag.get_task("trace_run").env or {})
+        or not {"OLIST_RUN_KEY", "AIRFLOW_DAG_ID", "AIRFLOW_RUN_ID", "OLIST_AIRFLOW_API"} <= set(dag.get_task("trace_run").env or {})
         or "observability.cli stage publish" not in dag.get_task(EDR_REPORT).bash_command
     ):
         print(f"{dag_id}: traces not wired (OLIST_RUN_KEY, publish stage, trace_run)", file=sys.stderr)

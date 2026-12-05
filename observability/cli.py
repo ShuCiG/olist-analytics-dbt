@@ -3,7 +3,8 @@
     python -m observability.cli stage publish -- <command ...>
         runs the command inside a `publish` (or other) stage span; exit code kept.
     python -m observability.cli dbt-trace --run-results R --manifest M [--run-start ISO]
-        spans + log lines of a dbt run, then the run's root span.
+        spans + log lines of a dbt run, then the run's root span. With env
+        OLIST_AIRFLOW_API, AIRFLOW_DAG_ID and AIRFLOW_RUN_ID also a span per task.
 
 The run is named by env OLIST_RUN_KEY. Export: OTEL_EXPORTER_OTLP_ENDPOINT (Jaeger),
 OLIST_TRACE_FILE (JSON lines).
@@ -13,12 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from observability import dbt_trace, logs, tracing
+from observability import dbt_trace, logs, task_trace, tracing
 
 
 def run_stage(name: str, command: list[str]) -> int:
@@ -42,6 +44,20 @@ def is_current(results: dict, run_start: str | None) -> bool:
     return dbt_trace.to_ns(results["metadata"]["generated_at"]) >= dbt_trace.to_ns(run_start)
 
 
+def trace_airflow_tasks(prov, skip: tuple[str, ...] = ("trace_run",)) -> int:
+    """Task spans (task_trace.py) when the run's env names an Airflow run. A trace with
+    no task spans is better than none: an API error is logged, not raised."""
+    api, dag_id, run_id = (os.environ.get(k) for k in ("OLIST_AIRFLOW_API", "AIRFLOW_DAG_ID", "AIRFLOW_RUN_ID"))
+    if not (api and dag_id and run_id):
+        return 0
+    try:
+        tasks = task_trace.fetch_task_instances(api, dag_id, run_id)
+        return task_trace.trace_tasks(prov, tasks, time.time_ns(), skip)
+    except (OSError, ValueError, KeyError) as error:
+        logs.get_logger().warning("task_trace_failed", error=f"{type(error).__name__}: {error}")
+        return 0
+
+
 def run_dbt_trace(run_results: Path, manifest: Path, run_start: str | None) -> int:
     logs.configure()
     log = logs.get_logger()
@@ -53,12 +69,13 @@ def run_dbt_trace(run_results: Path, manifest: Path, run_start: str | None) -> i
             result = dbt_trace.trace_dbt(prov, results, json.loads(manifest.read_text(encoding="utf-8")))
         else:
             log.info("dbt_results_stale", generated_at=results["metadata"]["generated_at"])
+    tasks = trace_airflow_tasks(prov)  # before `end`: the root span covers them
     starts = [s for s, _ in result["stages"].values()]
     start = dbt_trace.to_ns(run_start) if run_start else (min(starts) if starts else time.time_ns())
     end = max([*(e for _, e in result["stages"].values()), time.time_ns()] if run_start else [start, *(e for _, e in result["stages"].values())])
     tracing.emit_root(prov, start, end, attributes={"run_id": logs.run_key()})
     prov.force_flush()
-    log.info("run_traced", nodes=result["nodes"], trace_id=tracing.trace_id_for(logs.run_key()))
+    log.info("run_traced", nodes=result["nodes"], tasks=tasks, trace_id=tracing.trace_id_for(logs.run_key()))
     return 0
 
 
