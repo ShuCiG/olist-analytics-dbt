@@ -12,7 +12,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 @dataclass(frozen=True)
 class Settings:
-    clients: tuple[Client, ...]
+    # Bootstrap: clients the store does not know yet are added from here at start-up (api/store.py)
+    clients: tuple[Client, ...] = ()
     db_path: Path = REPO / "data" / "api_jobs.sqlite3"
     replay_window_seconds: int = 300
     max_attempts: int = 2
@@ -23,8 +24,6 @@ class Settings:
     repo_root: Path = REPO
 
     def __post_init__(self) -> None:
-        if not self.clients:
-            raise ValueError("at least one client is required")
         if len({c.id for c in self.clients}) != len(self.clients):
             raise ValueError("client ids must be unique")
 
@@ -32,11 +31,9 @@ class Settings:
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
         env = os.environ if env is None else env
         raw_clients = env.get("API_CLIENTS")
-        if not raw_clients:
-            raise ValueError("API_CLIENTS is not set (see api/.env.example)")
         csv_dir = env.get("OLIST_CSV_DIR")
         return cls(
-            clients=parse_clients(raw_clients),
+            clients=parse_clients(raw_clients) if raw_clients else (),
             db_path=Path(env.get("API_DB_PATH", str(cls.db_path))),
             replay_window_seconds=int(env.get("API_REPLAY_WINDOW_SECONDS", cls.replay_window_seconds)),
             max_attempts=int(env.get("API_MAX_ATTEMPTS", cls.max_attempts)),

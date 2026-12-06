@@ -1,6 +1,83 @@
 {
   "components": {
     "schemas": {
+      "ClientInfo": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "secrets": {
+            "items": {
+              "$ref": "#/components/schemas/SecretInfo"
+            },
+            "title": "Secrets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "created_at",
+          "revoked_at",
+          "secrets"
+        ],
+        "title": "ClientInfo",
+        "type": "object"
+      },
+      "CreateClient": {
+        "additionalProperties": false,
+        "description": "A new client; the service makes its first secret.",
+        "properties": {
+          "id": {
+            "description": "client id, used in the header X-Client-Id",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role"
+        ],
+        "title": "CreateClient",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -242,6 +319,31 @@
         "title": "JobStatus",
         "type": "string"
       },
+      "NewSecret": {
+        "description": "The only time a secret is shown: it cannot be read again.",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "secret": {
+            "description": "at least 32 bytes; store it now",
+            "title": "Secret",
+            "type": "string"
+          },
+          "secret_id": {
+            "title": "Secret Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "client_id",
+          "secret_id",
+          "secret"
+        ],
+        "title": "NewSecret",
+        "type": "object"
+      },
       "ParityRequest": {
         "additionalProperties": false,
         "description": "Start the T-SQL / Spark parity check (`tsql_parity/`).",
@@ -290,6 +392,52 @@
         "title": "Problem",
         "type": "object"
       },
+      "SecretInfo": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "rounded to the minute; empty if it never signed a request",
+            "title": "Last Used At"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "last_used_at",
+          "revoked_at"
+        ],
+        "title": "SecretInfo",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -333,7 +481,7 @@
     },
     "securitySchemes": {
       "HMACSignature": {
-        "description": "Hex HMAC-SHA256 over client id, timestamp, nonce, method, path with query and raw body, joined by newlines, made with the client's own secret. Sent with the headers X-Client-Id, X-Timestamp (unix seconds, 5 minute window) and X-Nonce (16-64 characters, used once per client). A client has a role: viewer reads, operator also starts jobs and cancels its own, admin also cancels any job.",
+        "description": "Hex HMAC-SHA256 over client id, timestamp, nonce, method, path with query and raw body, joined by newlines, made with the client's own secret. Sent with the headers X-Client-Id, X-Timestamp (unix seconds, 5 minute window) and X-Nonce (16-64 characters, used once per client). A client has a role: viewer reads, operator also starts jobs and cancels its own, admin also cancels any job and manages clients. A client may hold two live secrets at once (rotation); either one signs.",
         "in": "header",
         "name": "X-Signature",
         "type": "apiKey"
@@ -343,7 +491,7 @@
   "info": {
     "description": "Start and follow pipeline runs, dbt builds and the T-SQL / Spark parity check.",
     "title": "Olist job control",
-    "version": "2.0.0"
+    "version": "2.1.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -396,6 +544,403 @@
         "summary": "Job store is reachable",
         "tags": [
           "ops"
+        ]
+      }
+    },
+    "/v1/clients": {
+      "get": {
+        "operationId": "list_clients_v1_clients_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClientInfo"
+                  },
+                  "title": "Response List Clients V1 Clients Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          }
+        },
+        "security": [
+          {
+            "HMACSignature": []
+          }
+        ],
+        "summary": "Clients with their secrets' ids and dates, never the secrets (role admin)",
+        "tags": [
+          "clients"
+        ]
+      },
+      "post": {
+        "operationId": "create_client_v1_clients_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateClient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewSecret"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          }
+        },
+        "security": [
+          {
+            "HMACSignature": []
+          }
+        ],
+        "summary": "Create a client; its secret is in the answer, once (role admin)",
+        "tags": [
+          "clients"
+        ]
+      }
+    },
+    "/v1/clients/{client_id}/revoke": {
+      "post": {
+        "description": "Takes effect with the next request. The last live admin cannot be revoked (409 `last-admin`). A revoked id is not reused. Revoking a revoked client returns it again (header `Idempotent-Replayed`).",
+        "operationId": "revoke_client_v1_clients__client_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HMACSignature": []
+          }
+        ],
+        "summary": "Revoke a client and all its secrets (role admin)",
+        "tags": [
+          "clients"
+        ]
+      }
+    },
+    "/v1/clients/{client_id}/secrets": {
+      "post": {
+        "description": "Both secrets sign until the old one is revoked, so the caller switches without downtime. A client holds at most 2 live secrets (409 `too-many-secrets`).",
+        "operationId": "add_secret_v1_clients__client_id__secrets_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewSecret"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HMACSignature": []
+          }
+        ],
+        "summary": "Start a rotation: add a second live secret, shown once (role admin)",
+        "tags": [
+          "clients"
+        ]
+      }
+    },
+    "/v1/clients/{client_id}/secrets/{secret_id}/revoke": {
+      "post": {
+        "description": "The last live secret of a client cannot be revoked (409 `last-secret`): revoke the client instead. Revoking a revoked secret returns the client again (header `Idempotent-Replayed`).",
+        "operationId": "revoke_secret_v1_clients__client_id__secrets__secret_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true,
+            "schema": {
+              "title": "Secret Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HMACSignature": []
+          }
+        ],
+        "summary": "End a rotation: the secret stops working at once (role admin)",
+        "tags": [
+          "clients"
         ]
       }
     },

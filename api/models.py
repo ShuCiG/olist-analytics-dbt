@@ -76,6 +76,38 @@ class JobResult(BaseModel):
     artifact: str | None = Field(description="repo path of the file the job leaves behind, if any")
 
 
+class CreateClient(BaseModel):
+    """A new client; the service makes its first secret."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$", description="client id, used in the header X-Client-Id")
+    role: Literal["viewer", "operator", "admin"]
+
+
+class SecretInfo(BaseModel):
+    id: int
+    created_at: datetime
+    last_used_at: datetime | None = Field(description="rounded to the minute; empty if it never signed a request")
+    revoked_at: datetime | None
+
+
+class ClientInfo(BaseModel):
+    id: str
+    role: Literal["viewer", "operator", "admin"]
+    created_at: datetime
+    revoked_at: datetime | None
+    secrets: list[SecretInfo]
+
+
+class NewSecret(BaseModel):
+    """The only time a secret is shown: it cannot be read again."""
+
+    client_id: str
+    secret_id: int
+    secret: str = Field(description="at least 32 bytes; store it now")
+
+
 class Problem(BaseModel):
     """RFC 7807 problem details (`application/problem+json`)."""
 

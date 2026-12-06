@@ -39,6 +39,22 @@ Job state lives in `data/api_jobs.sqlite3` (`API_DB_PATH`). A restart marks jobs
 
 Every job records its `owner`. Idempotency keys are per client: two clients may use the same key. An unknown client id and a wrong secret get the same 401. A role that is too low is a 403 (`insufficient-role`), cancelling another client's job a 403 (`not-your-job`).
 
+## Managing clients and rotating a secret
+
+`API_CLIENTS` only seeds the store (`API_DB_PATH`, tables `clients` and `client_secrets`): a client the store does not know is added at start-up, a known one is left alone, so a rotation or a revoke is not undone by the old value in the environment. After the first start `API_CLIENTS` may be dropped; the service needs at least one live `admin` in the store.
+
+An admin manages clients over the API (secrets are made by the service, at least 48 random bytes, and shown once with `Cache-Control: no-store`; listings show ids and dates only):
+
+| Call | Does |
+|---|---|
+| `GET /v1/clients` | clients, roles, secret ids with created / last used / revoked times |
+| `POST /v1/clients` `{"id", "role"}` | new client, answer holds its secret |
+| `POST /v1/clients/{id}/secrets` | start a rotation: a second live secret (at most 2, else 409) |
+| `POST /v1/clients/{id}/secrets/{secret_id}/revoke` | end a rotation: that secret fails at once; the only live secret cannot be revoked (409) |
+| `POST /v1/clients/{id}/revoke` | revoke the client and all its secrets; the last live admin cannot be revoked (409); the id is not reused |
+
+Rotation without downtime: add a secret, give it to the caller, wait until `last_used_at` of the old one stops moving, revoke the old one. Both sign while the caller switches. Nonces and idempotency keys stay per client, whichever secret signed.
+
 ## Signing a request
 
 Headers `X-Client-Id`, `X-Timestamp` (unix seconds), `X-Nonce` (16-64 characters of `A-Za-z0-9_-`, never reused by the client) and `X-Signature`: hex HMAC-SHA256 of `client

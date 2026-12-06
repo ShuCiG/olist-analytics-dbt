@@ -11,7 +11,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 CLIENT_HEADER = "X-Client-Id"
 TIMESTAMP_HEADER = "X-Timestamp"
@@ -56,7 +56,7 @@ def client_id_of(headers: Mapping[str, str]) -> str | None:
 
 
 def verify(
-    secret: bytes,
+    secrets: Sequence[bytes],
     client_id: str,
     headers: Mapping[str, str],
     method: str,
@@ -65,12 +65,14 @@ def verify(
     *,
     now: float,
     window_seconds: int,
-) -> str:
-    """Check the signature and the time window; returns the nonce (the caller records it).
+) -> tuple[str, int]:
+    """Check the signature and the time window; returns the nonce (the caller records it) and the index of the secret that signed.
 
-    The signature is checked before the nonce is looked at, so a caller without the secret
-    cannot fill the nonce store. The caller looks the secret up by client id; for an unknown
-    client it passes a throw-away secret, so an unknown id and a wrong secret look the same.
+    A client may hold two live secrets during a rotation, so the signature is tried against each; all
+    are always tried, so the time does not tell which one matched. The signature is checked before the
+    nonce is looked at, so a caller without the secret cannot fill the nonce store. The caller looks the
+    secrets up by client id; for an unknown client it passes a throw-away one, so an unknown id and a
+    wrong secret look the same.
     """
     timestamp = headers.get(TIMESTAMP_HEADER)
     nonce = headers.get(NONCE_HEADER)
@@ -85,10 +87,13 @@ def verify(
         raise SignatureError("stale-timestamp", f"{TIMESTAMP_HEADER} is outside the {window_seconds} s window")
     if not NONCE_PATTERN.fullmatch(nonce):
         raise SignatureError("bad-nonce", f"{NONCE_HEADER} must be 16-64 characters of A-Za-z0-9_-")
-    expected = sign(secret, client_id, timestamp, nonce, method, target, body)
+    matched: int | None = None
     # Constant time; a malformed value is just a wrong signature
-    if not SIGNATURE_PATTERN.fullmatch(signature) or not hmac.compare_digest(
-        signature.encode(), expected.encode()
-    ):
+    well_formed = SIGNATURE_PATTERN.fullmatch(signature) is not None
+    for index, secret in enumerate(secrets):
+        expected = sign(secret, client_id, timestamp, nonce, method, target, body)
+        if well_formed and hmac.compare_digest(signature.encode(), expected.encode()) and matched is None:
+            matched = index
+    if matched is None:
         raise SignatureError("bad-signature", "the signature does not match the request")
-    return nonce
+    return nonce, matched
