@@ -81,7 +81,8 @@ def gold_rows(gold: dict[str, Any], folder: Path) -> list[dict[str, str]]:
     env = {**os.environ, "DBT_TARGET": "mcp", "PYTHONIOENCODING": "utf-8"}
     subprocess.run([mf, "query", *args], cwd=REPO / "transform", env=env, check=True, capture_output=True, encoding="utf-8")
     with out.open(newline="", encoding="utf-8") as file:
-        return list(csv.DictReader(file))
+        rows = list(csv.DictReader(file))
+    return rows[-1:] if gold.get("last") else rows
 
 
 def check_reply(tool: str, block: dict[str, Any]) -> dict[str, Any]:

@@ -559,7 +559,9 @@ connection is read-only. A person's id never leaves the server: the `customer` e
 or filter, while its dimensions (state, repeat customer) stay open.
 
 A reply is capped at 500 rows and 50,000 characters; over a cap the agent gets a `too_many_rows` refusal that
-says how to narrow the query ([D147](docs/DECISIONS.md)).
+says how to narrow the query ([D147](docs/DECISIONS.md)). A result longer than one page is read in pages: the
+reply carries `next_offset`, the `offset` of the next page, and rows come in a fixed order so no row is lost or
+repeated ([D155](docs/DECISIONS.md)).
 
 A fifth tool, `explain_change`, answers *why* a metric moved: for two periods it splits the change by the members
 of a dimension (customer state, order status, repeat customer, product category, seller state or seller) and ranks

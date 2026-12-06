@@ -168,14 +168,17 @@ def query_metrics(
     end_date: Annotated[datetime.date | None, Field(description="Last day of metric_time, inclusive")] = None,
     filters: list[query.Filter] | None = None,
     order_by: Annotated[list[str] | None, Field(description="Queried metric or group by; prefix '-' for descending")] = None,
-    limit: Annotated[int, Field(description=f"Rows to return, up to {query.MAX_ROWS}")] = 100,
+    limit: Annotated[int, Field(description=f"Rows to return per page, up to {query.MAX_ROWS}")] = 100,
+    offset: Annotated[int, Field(description="Rows to skip, to read the next page: the `next_offset` of the previous reply")] = 0,
     include_sql: bool = False,
 ) -> schemas.QueryAnswer | schemas.Refusal:
     """Values of metrics, optionally by dimensions, for a period, with filters. MetricFlow writes the SQL.
 
     Without group_by the result is one row over all the data. Use start_date and end_date for the
-    period; use filters for other dimensions. `truncated` tells when more rows exist than were returned.
-    A request over the row cap or the reply size cap is refused (`too_many_rows`): narrow it.
+    period; use filters for other dimensions. `truncated` tells when more rows exist than were returned;
+    then `next_offset` is the `offset` that reads the next page of the same query. Rows come in a fixed
+    order (order_by, then the group bys), so pages do not overlap. A page over the row cap or the reply
+    size cap is refused (`too_many_rows`): ask for a smaller `limit`, or narrow the query.
     """
     from metricflow.engine.metricflow_engine import MetricFlowQueryRequest
 
@@ -185,6 +188,7 @@ def query_metrics(
     query.check_group_by(group_by)
     query.check_order_by(order_by, metrics, group_by)
     query.check_limit(limit)
+    query.check_offset(offset)
     where: list[str] = []
     if filters:
         dimensions = _dimensions(metrics)
@@ -197,14 +201,15 @@ def query_metrics(
             time_constraint_start=datetime.datetime.combine(start_date, datetime.time.min) if start_date else None,
             time_constraint_end=datetime.datetime.combine(end_date, datetime.time.min) if end_date else None,
             where_constraints=where or None,
-            order_by_names=order_by or None,
-            limit=limit + 1,  # one more than asked: tells whether rows were cut
+            order_by_names=query.stable_order(order_by, group_by) or None,
+            limit=offset + limit + 1,  # the skipped rows, the page, and one more: tells whether rows follow
         )
     )
     table = result.result_df
     if table is None:
         raise RuntimeError("MetricFlow returned no result table")
-    rows = list(table.rows)
+    rows = list(table.rows)[offset:]
+    truncated = len(rows) > limit
     return schemas.query_answer(
         metrics,
         group_by,
@@ -212,8 +217,9 @@ def query_metrics(
             {column: query.json_value(value) for column, value in zip(table.column_names, row, strict=True)}
             for row in rows[:limit]
         ],
-        truncated=len(rows) > limit,
+        truncated=truncated,
         sql=result.sql if include_sql else None,
+        next_offset=offset + limit if truncated else None,
     )
 
 
