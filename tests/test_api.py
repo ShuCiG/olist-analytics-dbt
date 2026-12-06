@@ -23,7 +23,15 @@ from api.clients import Client, Role, parse_clients
 from api.models import JobKind, JobStatus
 from api.runner import Runner, SubprocessRunner
 from api.settings import Settings
-from api.signing import CLIENT_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signed_headers
+from api.signing import (
+    CLIENT_HEADER,
+    NONCE_HEADER,
+    SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    SignatureError,
+    signed_headers,
+    verify,
+)
 from api.store import IllegalTransition, JobStore
 
 SECRET = b"unit-test-secret-unit-test-secret-0123456789"
@@ -375,8 +383,8 @@ def test_commands_come_from_validated_fields_only(tmp_path: Path):
 def test_settings_refuse_a_short_or_missing_secret():
     with pytest.raises(ValueError, match="at least 32"):
         Client("ops", b"short", Role.operator)
-    with pytest.raises(ValueError, match="API_CLIENTS is not set"):
-        Settings.from_env({})
+    # Without API_CLIENTS the clients come from the store; the app refuses to start with none at all
+    assert Settings.from_env({}).clients == ()
     one = json.dumps({"ops": {"secret": "s" * 40, "role": "operator"}})
     settings = Settings.from_env({"API_CLIENTS": one, "API_MAX_ATTEMPTS": "5"})
     assert settings.max_attempts == 5
@@ -456,6 +464,152 @@ async def test_one_nonce_may_be_used_by_two_clients(api: Api):
     assert (await api.call("GET", "/v1/jobs/x", nonce=nonce, client="ops")).status_code == 404
     assert (await api.call("GET", "/v1/jobs/x", nonce=nonce, client="reader")).status_code == 404
     assert (await api.call("GET", "/v1/jobs/x", nonce=nonce, client="reader")).status_code == 401
+
+
+# --- Client management and key rotation ---------------------------------------------------
+
+
+async def make_secret(api: Api, client_id: str) -> tuple[int, bytes]:
+    response = await api.call("POST", f"/v1/clients/{client_id}/secrets", client="root")
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    return body["secret_id"], body["secret"].encode()
+
+
+async def status_with(api: Api, client: str, secret: bytes) -> int:
+    return (await api.call("GET", "/v1/jobs/x", client=client, secret=secret)).status_code
+
+
+def first_secret_id(api: Api, client_id: str) -> int:
+    return next(c for c in api.store.list_clients() if c.id == client_id).secrets[0].id
+
+
+async def test_a_secret_rotates_without_a_gap(api: Api):
+    old = SECRETS["ops"]
+    assert await status_with(api, "ops", old) == 404  # signed fine, the job does not exist
+    secret_id, new = await make_secret(api, "ops")
+    # Both sign while the caller switches over
+    assert await status_with(api, "ops", old) == 404
+    assert await status_with(api, "ops", new) == 404
+    revoked = await api.call("POST", f"/v1/clients/ops/secrets/{first_secret_id(api, 'ops')}/revoke", client="root")
+    assert revoked.status_code == 200
+    # The old secret is refused at once, the new one carries on
+    assert await status_with(api, "ops", old) == 401
+    assert await status_with(api, "ops", new) == 404
+    live = [x for x in revoked.json()["secrets"] if x["revoked_at"] is None]
+    assert [x["id"] for x in live] == [secret_id]
+
+
+async def test_a_client_holds_two_live_secrets_at_most_and_never_zero(api: Api):
+    await make_secret(api, "ops")
+    third = await api.call("POST", "/v1/clients/ops/secrets", client="root")
+    assert (third.status_code, third.json()["type"]) == (409, "urn:olist-api:problem:too-many-secrets")
+    first = first_secret_id(api, "ops")
+    assert (await api.call("POST", f"/v1/clients/ops/secrets/{first}/revoke", client="root")).status_code == 200
+    again = await api.call("POST", f"/v1/clients/ops/secrets/{first}/revoke", client="root")
+    assert (again.status_code, again.headers["Idempotent-Replayed"]) == (200, "true")
+    only = next(x for x in again.json()["secrets"] if x["revoked_at"] is None)["id"]
+    last = await api.call("POST", f"/v1/clients/ops/secrets/{only}/revoke", client="root")
+    assert (last.status_code, last.json()["type"]) == (409, "urn:olist-api:problem:last-secret")
+    assert await status_with(api, "ops", (await make_secret(api, "ops"))[1]) == 404
+
+
+async def test_a_secret_of_another_client_or_an_unknown_one_is_404(api: Api):
+    ops2 = first_secret_id(api, "ops2")
+    wrong = await api.call("POST", f"/v1/clients/ops/secrets/{ops2}/revoke", client="root")
+    assert (wrong.status_code, wrong.json()["type"]) == (404, "urn:olist-api:problem:client-not-found")
+    assert (await api.call("POST", "/v1/clients/nobody/secrets", client="root")).status_code == 404
+    assert (await api.call("POST", "/v1/clients/nobody/revoke", client="root")).status_code == 404
+
+
+async def test_a_revoked_client_is_refused_at_once_and_stays_revoked_after_a_restart(api: Api, tmp_path: Path):
+    assert await status_with(api, "ops", SECRETS["ops"]) == 404
+    revoked = await api.call("POST", "/v1/clients/ops/revoke", client="root")
+    assert revoked.status_code == 200
+    assert revoked.json()["revoked_at"] is not None
+    assert all(x["revoked_at"] is not None for x in revoked.json()["secrets"])
+    assert await status_with(api, "ops", SECRETS["ops"]) == 401
+    again = await api.call("POST", "/v1/clients/ops/revoke", client="root")
+    assert again.headers["Idempotent-Replayed"] == "true"
+    # The environment still lists ops, but the store knows it is revoked
+    restarted = Api(tmp_path)
+    assert (await restarted.call("GET", "/v1/jobs/x", client="ops")).status_code == 401
+    assert (await restarted.call("POST", "/v1/clients/ops/secrets", client="root")).status_code == 404
+
+
+async def test_a_rotation_survives_a_restart_and_the_old_env_secret_does_not_return(api: Api, tmp_path: Path):
+    _, new = await make_secret(api, "ops")
+    await api.call("POST", f"/v1/clients/ops/secrets/{first_secret_id(api, 'ops')}/revoke", client="root")
+    restarted = Api(tmp_path)  # same API_CLIENTS as before: the old secret is still in it
+    assert (await restarted.call("GET", "/v1/jobs/x", client="ops", secret=new)).status_code == 404
+    assert (await restarted.call("GET", "/v1/jobs/x", client="ops")).status_code == 401
+
+
+async def test_the_last_live_admin_cannot_be_revoked(api: Api):
+    refused = await api.call("POST", "/v1/clients/root/revoke", client="root")
+    assert (refused.status_code, refused.json()["type"]) == (409, "urn:olist-api:problem:last-admin")
+    assert await status_with(api, "root", SECRETS["root"]) == 404
+    created = await api.call("POST", "/v1/clients", {"id": "root2", "role": "admin"}, client="root")
+    assert created.status_code == 201
+    assert (await api.call("POST", "/v1/clients/root/revoke", client="root2", secret=created.json()["secret"].encode())).status_code == 200
+
+
+async def test_an_admin_creates_a_client_whose_secret_is_shown_once(api: Api):
+    created = await api.call("POST", "/v1/clients", {"id": "nightly", "role": "operator"}, client="root")
+    assert created.status_code == 201
+    assert created.headers["cache-control"] == "no-store"
+    secret = created.json()["secret"].encode()
+    assert len(secret) >= 32
+    started = await api.call("POST", "/v1/jobs", {"kind": "pipeline"}, key="k", client="nightly", secret=secret)
+    assert (started.status_code, started.json()["owner"]) == (202, "nightly")
+    # An operator's role stops at jobs
+    assert (await api.call("GET", "/v1/clients", client="nightly", secret=secret)).status_code == 403
+    listing = (await api.call("GET", "/v1/clients", client="root")).json()
+    assert secret.decode() not in json.dumps(listing)
+    assert all("secret" not in x for c in listing for x in c["secrets"])
+    assert {c["id"] for c in listing} == {"ops", "ops2", "reader", "root", "nightly"}
+    reused = await api.call("POST", "/v1/clients", {"id": "nightly", "role": "viewer"}, client="root")
+    assert (reused.status_code, reused.json()["type"]) == (409, "urn:olist-api:problem:client-exists")
+    bad = await api.call("POST", "/v1/clients", {"id": "Bad Id", "role": "root"}, client="root")
+    assert bad.status_code == 422
+
+
+async def test_client_management_is_for_admins(api: Api):
+    for client in ("ops", "reader"):
+        for method, path in [("GET", "/v1/clients"), ("POST", "/v1/clients/ops2/secrets"), ("POST", "/v1/clients/ops2/revoke")]:
+            body = {"id": "x", "role": "viewer"} if (method, path) == ("POST", "/v1/clients") else None
+            assert (await api.call(method, path, body, client=client)).status_code == 403
+    assert (await api.call("POST", "/v1/clients", {"id": "x", "role": "viewer"}, client="ops")).status_code == 403
+    assert (await api.call("GET", "/v1/clients", client="root", secret=b"f" * 40)).status_code == 401
+
+
+async def test_the_use_of_a_secret_is_recorded(api: Api):
+    _, new = await make_secret(api, "ops")
+    api.clock.now += 120
+    await status_with(api, "ops", new)
+    secrets = {x.id: x for x in next(c for c in api.store.list_clients() if c.id == "ops").secrets}
+    assert secrets[first_secret_id(api, "ops")].last_used_at is None
+    assert [x.last_used_at for x in secrets.values() if x.last_used_at] == [NOW + 120]
+
+
+def test_the_app_needs_a_live_admin(tmp_path: Path):
+    only_operator = Settings(clients=(CLIENTS[0],), db_path=tmp_path / "a.sqlite3")
+    with pytest.raises(ValueError, match="no live admin"):
+        create_app(only_operator, runner=FakeRunner())
+    # Once the store has an admin, the environment may be empty
+    create_app(Settings(clients=CLIENTS, db_path=tmp_path / "b.sqlite3"), runner=FakeRunner())
+    create_app(Settings(db_path=tmp_path / "b.sqlite3"), runner=FakeRunner())
+
+
+def test_a_signature_by_either_of_two_secrets_passes_a_third_does_not():
+    first, second, third = b"a" * 40, b"b" * 40, b"c" * 40
+    for signer, index in [(first, 0), (second, 1)]:
+        headers = signed_headers(signer, "ops", "GET", "/x", b"", now=NOW)
+        assert verify([first, second], "ops", headers, "GET", "/x", b"", now=NOW, window_seconds=300)[1] == index
+    headers = signed_headers(third, "ops", "GET", "/x", b"", now=NOW)
+    with pytest.raises(SignatureError):
+        verify([first, second], "ops", headers, "GET", "/x", b"", now=NOW, window_seconds=300)
 
 
 # --- Cancel ---------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import secrets
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -14,13 +15,37 @@ from fastapi.security import APIKeyHeader
 
 from api import problems, signing
 from api.clients import Client, Role
-from api.models import Health, Job, JobKind, JobRequest, JobResult, JobStatus, ParityRequest, Problem
+from api.models import (
+    ClientInfo,
+    CreateClient,
+    Health,
+    Job,
+    JobKind,
+    JobRequest,
+    JobResult,
+    JobStatus,
+    NewSecret,
+    ParityRequest,
+    Problem,
+    SecretInfo,
+)
 from api.problems import ApiProblem
 from api.runner import Runner, SubprocessRunner
 from api.settings import Settings
-from api.store import IdempotencyConflict, IllegalTransition, JobRow, JobStore
+from api.store import (
+    MAX_ACTIVE_SECRETS,
+    ClientExists,
+    ClientRow,
+    IdempotencyConflict,
+    IllegalTransition,
+    JobRow,
+    JobStore,
+    TooManySecrets,
+    UnknownClient,
+    WouldLockOut,
+)
 
-API_VERSION = "2.0.0"
+API_VERSION = "2.1.0"
 IDEMPOTENCY_KEY = Header(
     alias="Idempotency-Key",
     min_length=1,
@@ -37,7 +62,8 @@ signature_scheme = APIKeyHeader(
         "Hex HMAC-SHA256 over client id, timestamp, nonce, method, path with query and raw body, joined "
         "by newlines, made with the client's own secret. Sent with the headers X-Client-Id, X-Timestamp "
         "(unix seconds, 5 minute window) and X-Nonce (16-64 characters, used once per client). A client "
-        "has a role: viewer reads, operator also starts jobs and cancels its own, admin also cancels any job."
+        "has a role: viewer reads, operator also starts jobs and cancels its own, admin also cancels any job "
+        "and manages clients. A client may hold two live secrets at once (rotation); either one signs."
     ),
 )
 
@@ -62,6 +88,25 @@ def _job(row: JobRow) -> Job:
         finished_at=_utc(row.finished_at),
         params=row.params,
     )
+
+
+def _client_info(row: ClientRow) -> ClientInfo:
+    return ClientInfo(
+        id=row.id,
+        role=row.role.name,  # pyright: ignore[reportArgumentType]  # Role names are the Literal's values
+        created_at=datetime.fromtimestamp(row.created_at, UTC),
+        revoked_at=_utc(row.revoked_at),
+        secrets=[
+            SecretInfo(
+                id=s.id, created_at=_utc(s.created_at), last_used_at=_utc(s.last_used_at), revoked_at=_utc(s.revoked_at)  # pyright: ignore[reportArgumentType]
+            )
+            for s in row.secrets
+        ],
+    )
+
+
+def _new_secret() -> bytes:
+    return secrets.token_urlsafe(48).encode()
 
 
 def _body_hash(endpoint: str, body: dict[str, Any]) -> str:
@@ -109,7 +154,9 @@ def create_app(
     problems.install(app)
     app.state.store = store
 
-    clients = {c.id: c for c in settings.clients}
+    store.seed_clients(settings.clients, now=clock())
+    if not store.has_live_admin():
+        raise ValueError("no live admin client: set API_CLIENTS with an admin (see api/.env.example)")
     # Checked for an unknown client id, so that it costs the same as a wrong secret and answers the same
     unknown_client_secret = bytes(32)
 
@@ -127,10 +174,13 @@ def create_app(
             client_id = signing.client_id_of(request.headers)
             if client_id is None:
                 raise unauthorized("missing-signature", f"{signing.CLIENT_HEADER} is required")
-            client = clients.get(client_id) if client_id else None
+            known = await run_in_threadpool(store.live_secrets, client_id)
+            # Always two candidates, so a client with one secret, one with two and an unknown id cost the same
+            candidates = [secret for _, secret in known[1]] if known else []
+            candidates += [unknown_client_secret] * (MAX_ACTIVE_SECRETS - len(candidates))
             try:
-                nonce = signing.verify(
-                    client.secret if client else unknown_client_secret,
+                nonce, matched = signing.verify(
+                    candidates,
                     client_id,
                     request.headers,
                     request.method,
@@ -141,13 +191,17 @@ def create_app(
                 )
             except signing.SignatureError as error:
                 raise unauthorized(error.slug, error.detail) from error
-            if client is None:  # cannot happen with a valid signature; the throw-away secret has no signer
+            if known is None or matched >= len(known[1]):  # the throw-away secret has no signer
                 raise unauthorized("bad-signature", "the signature does not match the request")
+            role, live = known
+            secret_id, secret = live[matched]
+            client = Client(client_id, secret, role)
             fresh = await run_in_threadpool(
                 store.use_nonce, f"{client.id}:{nonce}", now=now, window_seconds=settings.replay_window_seconds
             )
             if not fresh:
                 raise unauthorized("replayed-nonce", "this nonce was used before")
+            await run_in_threadpool(store.touch_secret, secret_id, now=now)
             if not client.allows(needed):
                 raise ApiProblem(
                     403, "insufficient-role", "Forbidden", f"this call needs the role {needed.name}; {client.id} is {client.role.name}"
@@ -158,6 +212,7 @@ def create_app(
 
     as_viewer = authorize(Role.viewer)
     as_operator = authorize(Role.operator)
+    as_admin = authorize(Role.admin)
     auth_errors = _problem_responses(401)
     write_errors = _problem_responses(401, 403)
 
@@ -294,6 +349,113 @@ def create_app(
         else:
             response.headers["Idempotent-Replayed"] = "true"
         return _job(row)
+
+    # --- Clients: admin only; a secret is shown once, when it is made --------------------------------
+
+    def secret_response(response: Response, client_id: str, secret_id: int, secret: bytes) -> NewSecret:
+        response.headers["Cache-Control"] = "no-store"
+        return NewSecret(client_id=client_id, secret_id=secret_id, secret=secret.decode())
+
+    def unknown_client(error: UnknownClient) -> ApiProblem:
+        return ApiProblem(404, "client-not-found", "Not Found", f"no client or secret {error}")
+
+    @app.get(
+        "/v1/clients",
+        response_model=list[ClientInfo],
+        responses=write_errors,
+        tags=["clients"],
+        summary="Clients with their secrets' ids and dates, never the secrets (role admin)",
+    )
+    def list_clients(_client: Annotated[Client, Depends(as_admin)]) -> list[ClientInfo]:
+        return [_client_info(row) for row in store.list_clients()]
+
+    @app.post(
+        "/v1/clients",
+        status_code=201,
+        response_model=NewSecret,
+        responses={**write_errors, **_problem_responses(409, 422)},
+        tags=["clients"],
+        summary="Create a client; its secret is in the answer, once (role admin)",
+    )
+    def create_client(request: CreateClient, response: Response, _client: Annotated[Client, Depends(as_admin)]) -> NewSecret:
+        secret = _new_secret()
+        try:
+            secret_id = store.create_client(Client(request.id, secret, Role[request.role]), now=clock())
+        except ClientExists as error:
+            raise ApiProblem(409, "client-exists", "Conflict", f"client id {request.id} was used before") from error
+        return secret_response(response, request.id, secret_id, secret)
+
+    @app.post(
+        "/v1/clients/{client_id}/secrets",
+        status_code=201,
+        response_model=NewSecret,
+        responses={**write_errors, **_problem_responses(404, 409)},
+        tags=["clients"],
+        summary="Start a rotation: add a second live secret, shown once (role admin)",
+        description=(
+            f"Both secrets sign until the old one is revoked, so the caller switches without downtime. "
+            f"A client holds at most {MAX_ACTIVE_SECRETS} live secrets (409 `too-many-secrets`)."
+        ),
+    )
+    def add_secret(client_id: str, response: Response, _client: Annotated[Client, Depends(as_admin)]) -> NewSecret:
+        secret = _new_secret()
+        try:
+            secret_id = store.add_secret(client_id, secret, now=clock())
+        except UnknownClient as error:
+            raise unknown_client(error) from error
+        except TooManySecrets as error:
+            raise ApiProblem(
+                409, "too-many-secrets", "Conflict", f"{client_id} already has {MAX_ACTIVE_SECRETS} live secrets; revoke one first"
+            ) from error
+        return secret_response(response, client_id, secret_id, secret)
+
+    @app.post(
+        "/v1/clients/{client_id}/secrets/{secret_id}/revoke",
+        response_model=ClientInfo,
+        responses={**write_errors, **_problem_responses(404, 409)},
+        tags=["clients"],
+        summary="End a rotation: the secret stops working at once (role admin)",
+        description=(
+            "The last live secret of a client cannot be revoked (409 `last-secret`): revoke the client instead. "
+            "Revoking a revoked secret returns the client again (header `Idempotent-Replayed`)."
+        ),
+    )
+    def revoke_secret(
+        client_id: str, secret_id: int, response: Response, _client: Annotated[Client, Depends(as_admin)]
+    ) -> ClientInfo:
+        try:
+            changed = store.revoke_secret(client_id, secret_id, now=clock())
+        except UnknownClient as error:
+            raise unknown_client(error) from error
+        except WouldLockOut as error:
+            raise ApiProblem(
+                409, "last-secret", "Conflict", f"secret {secret_id} is the only live secret of {client_id}; revoke the client instead"
+            ) from error
+        if not changed:
+            response.headers["Idempotent-Replayed"] = "true"
+        return next(_client_info(row) for row in store.list_clients() if row.id == client_id)
+
+    @app.post(
+        "/v1/clients/{client_id}/revoke",
+        response_model=ClientInfo,
+        responses={**write_errors, **_problem_responses(404, 409)},
+        tags=["clients"],
+        summary="Revoke a client and all its secrets (role admin)",
+        description=(
+            "Takes effect with the next request. The last live admin cannot be revoked (409 `last-admin`). "
+            "A revoked id is not reused. Revoking a revoked client returns it again (header `Idempotent-Replayed`)."
+        ),
+    )
+    def revoke_client(client_id: str, response: Response, _client: Annotated[Client, Depends(as_admin)]) -> ClientInfo:
+        try:
+            changed = store.revoke_client(client_id, now=clock())
+        except UnknownClient as error:
+            raise unknown_client(error) from error
+        except WouldLockOut as error:
+            raise ApiProblem(409, "last-admin", "Conflict", f"{client_id} is the last live admin") from error
+        if not changed:
+            response.headers["Idempotent-Replayed"] = "true"
+        return next(_client_info(row) for row in store.list_clients() if row.id == client_id)
 
     @app.get("/healthz", response_model=Health, tags=["ops"], summary="Process is up")
     def healthz() -> Health:

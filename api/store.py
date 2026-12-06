@@ -1,4 +1,4 @@
-"""Job state, idempotency keys and used nonces in SQLite.
+"""Job state, idempotency keys, used nonces and API clients with their secrets in SQLite.
 
 One connection per call: the file is the only shared state, so two workers (or two requests
 at once) meet in the SQLite write lock, not in Python. `BEGIN IMMEDIATE` takes that lock up
@@ -14,7 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from api.clients import Client, Role
 from api.models import JobKind, JobStatus
+
+MAX_ACTIVE_SECRETS = 2  # one client may hold two live secrets, so a rotation needs no downtime
+LAST_USED_RESOLUTION = 60.0  # seconds; `last_used_at` is written at most this often per secret
 
 # Forward only. running -> queued is the one way back: a failed attempt that will be retried;
 # attempts only ever grows, and succeeded / failed / cancelled are final.
@@ -48,6 +52,20 @@ CREATE TABLE IF NOT EXISTS nonces (
     nonce TEXT PRIMARY KEY,
     seen_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS clients (
+    id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    revoked_at REAL
+);
+CREATE TABLE IF NOT EXISTS client_secrets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL REFERENCES clients (id),
+    secret TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    last_used_at REAL,
+    revoked_at REAL
+);
 """
 
 
@@ -60,6 +78,39 @@ class IllegalTransition(Exception):
 
 class IdempotencyConflict(Exception):
     """The key was used before with a different request."""
+
+
+class ClientExists(Exception):
+    """A client with this id exists (live or revoked): ids are not reused."""
+
+
+class UnknownClient(Exception):
+    """No client with this id, or no such secret of it."""
+
+
+class TooManySecrets(Exception):
+    """The client already holds MAX_ACTIVE_SECRETS live secrets."""
+
+
+class WouldLockOut(Exception):
+    """The change would leave a client with no live secret, or the service with no live admin."""
+
+
+@dataclass(frozen=True)
+class SecretRow:
+    id: int
+    created_at: float
+    last_used_at: float | None
+    revoked_at: float | None
+
+
+@dataclass(frozen=True)
+class ClientRow:
+    id: str
+    role: Role
+    created_at: float
+    revoked_at: float | None
+    secrets: tuple[SecretRow, ...]
 
 
 @dataclass(frozen=True)
@@ -224,4 +275,138 @@ class JobStore:
             if seen is not None:
                 return False
             db.execute("INSERT INTO nonces (nonce, seen_at) VALUES (?, ?)", (nonce, now))
+            return True
+
+    # --- Clients and secrets -------------------------------------------------------------------
+
+    def seed_clients(self, clients: tuple[Client, ...], *, now: float) -> None:
+        """Insert clients from the environment that the store does not know yet.
+
+        A known client is left alone, so a rotation or a revoke made through the API is not undone by
+        the old value in `API_CLIENTS` at the next start.
+        """
+        with self._tx() as db:
+            for client in clients:
+                if db.execute("SELECT 1 FROM clients WHERE id = ?", (client.id,)).fetchone() is not None:
+                    continue
+                db.execute(
+                    "INSERT INTO clients (id, role, created_at) VALUES (?, ?, ?)", (client.id, client.role.name, now)
+                )
+                db.execute(
+                    "INSERT INTO client_secrets (client_id, secret, created_at) VALUES (?, ?, ?)",
+                    (client.id, client.secret.decode(), now),
+                )
+
+    def has_live_admin(self) -> bool:
+        with self._tx() as db:
+            return self._live_admins(db) > 0
+
+    @staticmethod
+    def _live_admins(db: sqlite3.Connection, *, besides: str | None = None) -> int:
+        row = db.execute(
+            "SELECT count(*) FROM clients c WHERE c.role = ? AND c.revoked_at IS NULL AND c.id IS NOT ? "
+            "AND EXISTS (SELECT 1 FROM client_secrets s WHERE s.client_id = c.id AND s.revoked_at IS NULL)",
+            (Role.admin.name, besides),
+        ).fetchone()
+        return int(row[0])
+
+    def live_secrets(self, client_id: str) -> tuple[Role, list[tuple[int, bytes]]] | None:
+        """Role and live secrets of a client; None for an unknown or revoked client."""
+        with self._tx() as db:
+            client = db.execute("SELECT role FROM clients WHERE id = ? AND revoked_at IS NULL", (client_id,)).fetchone()
+            if client is None:
+                return None
+            rows = db.execute(
+                "SELECT id, secret FROM client_secrets WHERE client_id = ? AND revoked_at IS NULL ORDER BY id",
+                (client_id,),
+            ).fetchall()
+        return Role[client["role"]], [(r["id"], r["secret"].encode()) for r in rows]
+
+    def touch_secret(self, secret_id: int, *, now: float) -> None:
+        """Remember when a secret was last used, so the owner can see an old one gone quiet before revoking it."""
+        with self._tx() as db:
+            db.execute(
+                "UPDATE client_secrets SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
+                (now, secret_id, now - LAST_USED_RESOLUTION),
+            )
+
+    def list_clients(self) -> list[ClientRow]:
+        with self._tx() as db:
+            clients = db.execute("SELECT * FROM clients ORDER BY id").fetchall()
+            secrets = db.execute("SELECT * FROM client_secrets ORDER BY id").fetchall()
+        by_client: dict[str, list[SecretRow]] = {}
+        for s in secrets:
+            by_client.setdefault(s["client_id"], []).append(
+                SecretRow(s["id"], s["created_at"], s["last_used_at"], s["revoked_at"])
+            )
+        return [
+            ClientRow(c["id"], Role[c["role"]], c["created_at"], c["revoked_at"], tuple(by_client.get(c["id"], [])))
+            for c in clients
+        ]
+
+    def create_client(self, client: Client, *, now: float) -> int:
+        """A new client with its first secret; returns the secret's id. ClientExists for a used id."""
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM clients WHERE id = ?", (client.id,)).fetchone() is not None:
+                raise ClientExists(client.id)
+            db.execute("INSERT INTO clients (id, role, created_at) VALUES (?, ?, ?)", (client.id, client.role.name, now))
+            return self._insert_secret(db, client.id, client.secret, now)
+
+    @staticmethod
+    def _insert_secret(db: sqlite3.Connection, client_id: str, secret: bytes, now: float) -> int:
+        cursor = db.execute(
+            "INSERT INTO client_secrets (client_id, secret, created_at) VALUES (?, ?, ?)",
+            (client_id, secret.decode(), now),
+        )
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
+
+    def add_secret(self, client_id: str, secret: bytes, *, now: float) -> int:
+        """Start a rotation: a second live secret. UnknownClient, TooManySecrets."""
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM clients WHERE id = ? AND revoked_at IS NULL", (client_id,)).fetchone() is None:
+                raise UnknownClient(client_id)
+            live = db.execute(
+                "SELECT count(*) FROM client_secrets WHERE client_id = ? AND revoked_at IS NULL", (client_id,)
+            ).fetchone()[0]
+            if live >= MAX_ACTIVE_SECRETS:
+                raise TooManySecrets(client_id)
+            return self._insert_secret(db, client_id, secret, now)
+
+    def revoke_secret(self, client_id: str, secret_id: int, *, now: float) -> bool:
+        """End a rotation: the secret stops working at once. True if it changed now.
+
+        UnknownClient for a secret that is not the client's; WouldLockOut for its only live secret
+        (revoke the client instead).
+        """
+        with self._tx() as db:
+            found = db.execute(
+                "SELECT revoked_at FROM client_secrets WHERE id = ? AND client_id = ?", (secret_id, client_id)
+            ).fetchone()
+            if found is None:
+                raise UnknownClient(f"{client_id}/{secret_id}")
+            if found["revoked_at"] is not None:
+                return False
+            live = db.execute(
+                "SELECT count(*) FROM client_secrets WHERE client_id = ? AND revoked_at IS NULL", (client_id,)
+            ).fetchone()[0]
+            if live <= 1:
+                raise WouldLockOut(client_id)
+            db.execute("UPDATE client_secrets SET revoked_at = ? WHERE id = ?", (now, secret_id))
+            return True
+
+    def revoke_client(self, client_id: str, *, now: float) -> bool:
+        """Revoke a client and all its secrets. True if it changed now. UnknownClient, WouldLockOut (last live admin)."""
+        with self._tx() as db:
+            found = db.execute("SELECT role, revoked_at FROM clients WHERE id = ?", (client_id,)).fetchone()
+            if found is None:
+                raise UnknownClient(client_id)
+            if found["revoked_at"] is not None:
+                return False
+            if found["role"] == Role.admin.name and self._live_admins(db, besides=client_id) == 0:
+                raise WouldLockOut(client_id)
+            db.execute("UPDATE clients SET revoked_at = ? WHERE id = ?", (now, client_id))
+            db.execute(
+                "UPDATE client_secrets SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL", (now, client_id)
+            )
             return True
