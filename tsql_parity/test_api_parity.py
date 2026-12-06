@@ -75,7 +75,7 @@ async def test_the_parity_endpoint_runs_the_real_parity_job(tmp_path: Path) -> N
     dump = csv_dir()
     require_loaded_sql_server()
     settings = Settings(
-        clients=(Client("parity-test", SECRET, Role.operator),),
+        clients=(Client("parity-test", SECRET, Role.admin),),
         db_path=tmp_path / "jobs.sqlite3",
         olist_csv_dir=dump,
         job_timeout_seconds=TIMEOUT_SECONDS,
