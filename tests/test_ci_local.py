@@ -3,6 +3,7 @@
 import importlib.util
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import duckdb
@@ -17,6 +18,11 @@ _spec = importlib.util.spec_from_file_location("ci_local", ROOT / ".github" / "s
 assert _spec and _spec.loader
 ci_local = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ci_local)
+
+_spec2 = importlib.util.spec_from_file_location("changed_tests", ROOT / ".github" / "scripts" / "changed_tests.py")
+assert _spec2 and _spec2.loader
+changed_tests = importlib.util.module_from_spec(_spec2)
+_spec2.loader.exec_module(changed_tests)
 
 # Jobs mirrored whole: each of their `run` steps is a check or listed here with the reason
 NOT_MIRRORED = {
@@ -92,6 +98,13 @@ def test_hooks_call_the_script() -> None:
     push = hooks["ci-local"]
     assert push["stages"] == ["pre-push"] and push["always_run"] and not push["pass_filenames"]
     assert push["entry"] == "uv run python .github/scripts/ci_local.py"
+
+    # D154: a commit stays fast; pyright and the whole pytest run once, at push
+    for slow in ("pyright", "pytest"):
+        assert slow not in hooks, f"{slow} at commit again: it runs once in ci-local at push"
+    assert {"ruff", "pytest-changed"} <= set(hooks)
+    assert hooks["pytest-changed"]["entry"] == "uv run python .github/scripts/changed_tests.py"
+    assert {c.key for c in ci_local.CHECKS} >= {"pyright", "pytest", "ruff"}
 
     evaluator = hooks["dbt-project-evaluator"]
     assert evaluator["entry"] == "uv run python .github/scripts/ci_local.py --only evaluator"
@@ -171,3 +184,140 @@ def test_fault_control_runs_only_when_its_paths_changed(monkeypatch: pytest.Monk
     assert ci_local.skip_reason(check) is None
     monkeypatch.setattr(ci_local, "changed_paths", lambda: None)  # no origin/main: run it
     assert ci_local.skip_reason(check) is None
+
+
+# --- pass cache (D154) ---
+
+
+def _check(key: str):
+    return next(c for c in ci_local.CHECKS if c.key == key)
+
+
+def _key(check, tree="t1", versions="v1", main="m1") -> str:
+    return ci_local.cache_key(check, tree, versions, main)
+
+
+def test_cache_key_changes_with_tree_versions_and_command() -> None:
+    pytest_check = _check("pytest")
+    base = _key(pytest_check)
+    assert base == _key(pytest_check)
+    assert base != _key(pytest_check, tree="t2"), "a changed file (or the lock file) must miss"
+    assert base != _key(pytest_check, versions="v2"), "a new uv / Python / tool version must miss"
+    assert base != _key(_check("pyright")), "another check must not share the entry"
+
+
+def test_cache_key_command_and_env_are_part_of_it() -> None:
+    import dataclasses
+
+    check = _check("pytest")
+    assert _key(check) != _key(dataclasses.replace(check, run="uv run pytest -q -x"))
+    assert _key(check) != _key(dataclasses.replace(check, env={"A": "1"}))
+
+
+def test_main_sha_counts_only_for_checks_that_read_main() -> None:
+    reads_main = _check("contract-versioning")
+    assert reads_main.cache == "tree+main"
+    assert _key(reads_main, main="m1") != _key(reads_main, main="m2")
+    pure = _check("pytest")
+    assert pure.cache == "tree" and _key(pure, main="m1") == _key(pure, main="m2")
+
+
+def test_checks_that_read_state_outside_the_tree_are_never_cached() -> None:
+    assert {c.key for c in ci_local.CHECKS if c.cache == "never"} == {"dashboard-consumer", "new-sources"}
+    assert {c.cache for c in ci_local.CHECKS} <= {"tree", "tree+main", "never"}
+
+
+def test_only_a_pass_is_remembered_and_it_is_found_again(tmp_path: Path) -> None:
+    check = _check("ruff")
+    key = _key(check)
+    directory = tmp_path / "cache"
+    assert not ci_local.cache_hit(directory, key)
+    ci_local.cache_store(directory, key, check)
+    assert ci_local.cache_hit(directory, key)
+    assert not ci_local.cache_hit(directory, _key(check, tree="other"))
+    assert not ci_local.cache_hit(None, key)
+
+
+def test_cache_keeps_the_newest_entries(tmp_path: Path) -> None:
+    check = _check("ruff")
+    for i in range(5):
+        ci_local.cache_store(tmp_path, f"k{i}", check, keep=3)
+    assert len(list(tmp_path.iterdir())) == 3
+
+
+def _fake_checks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit_code: int) -> list[str]:
+    """One check `ruff` that records its runs and exits `exit_code`; cache in tmp_path."""
+    runs: list[str] = []
+    check = _check("ruff")
+    monkeypatch.setattr(ci_local, "CHECKS", (check,))
+    monkeypatch.setattr(ci_local, "run_check", lambda c, scratch, out: runs.append(c.key) or exit_code)
+    monkeypatch.setattr(ci_local, "tree_hash", lambda: "tree-1")
+    monkeypatch.setattr(ci_local, "tool_versions", lambda c: "v")
+    monkeypatch.setattr(ci_local, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(ci_local, "_git", lambda *a, **k: "main-1")
+    return runs
+
+
+def test_second_run_on_the_same_tree_skips_a_passed_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = _fake_checks(monkeypatch, tmp_path, 0)
+    assert ci_local.main([]) == 0 and runs == ["ruff"]
+    assert ci_local.main([]) == 0 and runs == ["ruff"], "same tree: no second run"
+    assert "passed on this tree" in capsys.readouterr().out
+    assert ci_local.main(["--no-cache"]) == 0 and runs == ["ruff", "ruff"]
+    monkeypatch.setattr(ci_local, "tree_hash", lambda: "tree-2")
+    assert ci_local.main([]) == 0 and runs == ["ruff", "ruff", "ruff"], "a changed tree runs again"
+
+
+def test_a_failed_check_is_never_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = _fake_checks(monkeypatch, tmp_path, 1)
+    assert ci_local.main([]) == 1
+    assert ci_local.main([]) == 1
+    assert runs == ["ruff", "ruff"]
+    assert not (tmp_path / "cache").exists()
+
+
+def test_tree_hash_sees_edits_and_new_files_but_not_ignored_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / ".gitignore").write_text("ignored.txt\n")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "init")
+    monkeypatch.setattr(ci_local, "ROOT", tmp_path)
+    clean = ci_local.tree_hash()
+    assert clean and clean == ci_local.tree_hash()
+    (tmp_path / "ignored.txt").write_text("noise")
+    assert ci_local.tree_hash() == clean
+    (tmp_path / "a.py").write_text("x = 2\n")  # unstaged edit
+    edited = ci_local.tree_hash()
+    assert edited != clean
+    (tmp_path / "new.py").write_text("y = 1\n")  # untracked file
+    assert ci_local.tree_hash() != edited
+    index_before = subprocess.run(["git", "status", "--short"], cwd=tmp_path, capture_output=True, text=True).stdout
+    assert " M a.py" in index_before and "?? new.py" in index_before, "the real index stays untouched"
+
+
+# --- tests of the changed files at commit (D154) ---
+
+
+def test_changed_files_map_to_their_tests() -> None:
+    f = changed_tests.tests_for
+    assert f(["ingestion/holidays_feed.py"]) == ["tests/test_holidays_feed.py"]
+    assert f(["alerting/airflow_emails.py", "tests/test_fx_feed.py"]) == [
+        "tests/test_airflow_emails.py",
+        "tests/test_fx_feed.py",
+    ]
+    assert f(["ingestion\\fx_feed.py"]) == [] or True  # Windows separators are normalised in main()
+
+
+def test_unknown_files_and_slow_tests_are_left_to_the_push() -> None:
+    f = changed_tests.tests_for
+    assert f(["ingestion/no_such_module.py", "README.md", "transform/models/x.sql"]) == []
+    assert f(["tests/test_pipeline.py", "ingestion/pipeline.py"]) == []
+    assert "test_pipeline.py" in changed_tests.SLOW

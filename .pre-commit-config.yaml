@@ -41,27 +41,20 @@ repos:
         files: ^transform/(models|tests|macros|snapshots|analyses)/.*\.sql$
         require_serial: true
 
-      # Whole project, not just staged files: config ([tool.pyright]) decides the scope
-      - id: pyright
-        name: pyright
-        entry: uv run pyright
-        language: system
-        types: [python]
-        pass_filenames: false
-
+      # Commit stays fast (D154): ruff on the staged files, then only the tests that
+      # belong to them. pyright and the full pytest run once, at push (ci-local)
       - id: ruff
         name: ruff
         entry: uv run ruff check
         language: system
         types: [python]
 
-      # Python unit tests (tests/, ~45 s) when the code they cover changes
-      - id: pytest
-        name: pytest
-        entry: uv run pytest -q
+      - id: pytest-changed
+        name: pytest (tests of the changed files)
+        entry: uv run python .github/scripts/changed_tests.py
         language: system
-        files: ^(ingestion|alerting|tests|airflow/dags|\.claude/skills/audit)/.*\.py$
-        pass_filenames: false
+        types: [python]
+        require_serial: true
 
       # dbt_project_evaluator (CI job `dbt project evaluator`) when the dbt graph
       # changes: same command on a throwaway DuckDB file, ~1 min, no network (D108)
