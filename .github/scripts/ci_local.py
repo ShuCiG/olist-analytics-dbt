@@ -8,6 +8,13 @@ anything new, and its output is printed with the CI job it stands for.
     uv run python .github/scripts/ci_local.py               # all checks (pre-push hook)
     uv run python .github/scripts/ci_local.py --only evaluator
     uv run python .github/scripts/ci_local.py --list
+    uv run python .github/scripts/ci_local.py --no-cache    # run everything, ignore earlier passes
+
+A check that passed is remembered by a key: its command, a hash of the whole working tree
+(tracked and untracked files, `.gitignore` respected), the uv and Python versions and, for a check
+that needs an outside binary, that binary's version. The same key later prints "passed on this tree"
+and skips the run; a changed file, lock file or tool version is a new key. A failed or skipped
+check is never remembered (D154).
 
 The dashboard's consumer-agreement test runs on the marts already built in the
 local DuckDB file (skipped, loudly, when there are none); the rest of the dashboard
@@ -24,6 +31,8 @@ infra/.terraform, which holds the owner's GCS backend).
 """
 
 import argparse
+import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -59,6 +68,9 @@ class Check:
     hint: str = ""  # printed under a failure
     # Runs only when the branch changed a file under one of these paths (vs origin/main)
     when_changed: tuple[str, ...] = ()
+    # What a remembered pass depends on besides the tree: "tree", "tree+main" (the check reads
+    # origin/main too) or "never" (reads state outside the tree: local marts, prod raw)
+    cache: str = "tree"
 
 
 CHECKS: tuple[Check, ...] = (
@@ -95,6 +107,7 @@ CHECKS: tuple[Check, ...] = (
         "Data contract versioning (vs main)",
         "uv run python data-product/check_compatibility.py origin/main",
         lane="light",
+        cache="tree+main",
     ),
     Check(
         "api-schema",
@@ -102,6 +115,7 @@ CHECKS: tuple[Check, ...] = (
         "API schema breaking changes (vs main)",
         "uv run python api/check_openapi.py origin/main",
         lane="light",
+        cache="tree+main",
     ),
     Check(
         "terraform-fmt",
@@ -131,6 +145,7 @@ CHECKS: tuple[Check, ...] = (
         subset_of="dashboard",
         subset=("dashboard/tests/test_consumer.py",),
         needs_marts=True,
+        cache="never",  # reads the marts in the local DuckDB file, which is not in the tree
         hint=(
             "It runs on the marts in your local DuckDB file. If a model changed on this branch,\n"
             "rebuild them first (`cd transform && uv run dbt build -s marts`), then push again."
@@ -144,6 +159,7 @@ CHECKS: tuple[Check, ...] = (
         "",
         "uv run python .github/scripts/check_new_sources.py",
         lane="light",
+        cache="never",  # reads prod raw: the owner's load can change the answer without a commit
         hint="Only the owner's load into prod raw (command above) fixes it.",
     ),
     # Local only, a slice of CI job `fault injection` (D100, ~14 min whole): the clean
@@ -156,6 +172,7 @@ CHECKS: tuple[Check, ...] = (
         "uv run pytest fault_injection/test_faults.py -q -k clean_month",
         lane="faults",
         when_changed=("transform/", "ingestion/", "fault_injection/"),
+        cache="tree+main",  # `when_changed` compares with origin/main
         hint="The same scenario fails in CI job `fault injection`: run `uv run pytest fault_injection`.",
     ),
 )
@@ -204,6 +221,81 @@ def changed_paths() -> list[str] | None:
         ["git", "diff", "--name-only", "origin/main"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8"
     )
     return done.stdout.splitlines() if done.returncode == 0 else None
+
+
+def _git(*args: str, env: dict[str, str] | None = None) -> str | None:
+    done = subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env
+    )
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def tree_hash() -> str | None:
+    """Hash of the working tree: tracked and untracked files, ignored ones left out.
+
+    Built in a throwaway copy of the index (`git add -A`, `git write-tree`), so the real index is
+    untouched and unstaged edits count: the checks run on the working tree, not on HEAD.
+    """
+    index = _git("rev-parse", "--path-format=absolute", "--git-path", "index")
+    if not index or not Path(index).is_file():
+        return None
+    with tempfile.TemporaryDirectory(prefix="ci-local-index-") as tmp:
+        copy = Path(tmp) / "index"
+        shutil.copyfile(index, copy)  # keeps the stat cache: unchanged files are not rehashed
+        env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
+        if _git("add", "-A", env=env) is None:
+            return None
+        return _git("write-tree", env=env)
+
+
+def tool_versions(check: Check) -> str:
+    """uv, Python and (when the check needs one) the outside binary, as a string for the cache key."""
+    parts = [sys.version, _version_of([shutil.which("uv") or "uv", "--version"])]
+    if check.tool:
+        parts.append(_version_of([shutil.which(check.tool) or check.tool, "--version"]))
+    return " | ".join(parts)
+
+
+def _version_of(cmd: list[str]) -> str:
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return done.stdout.strip() if done.returncode == 0 else "unknown"
+
+
+def cache_key(check: Check, tree: str, versions: str, main_sha: str) -> str:
+    """Same key = same command on the same files with the same tools = the same answer."""
+    material = {
+        "check": check.key,
+        "args": local_args(check),
+        "cwd": check.cwd,
+        "env": check.env,
+        "tree": tree,
+        "versions": versions,
+        "main": main_sha if check.cache == "tree+main" else "",
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
+def cache_dir() -> Path | None:
+    common = _git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common) / "ci-local-cache" if common else None
+
+
+def cache_hit(directory: Path | None, key: str) -> bool:
+    return directory is not None and (directory / key).is_file()
+
+
+def cache_store(directory: Path | None, key: str, check: Check, keep: int = 400) -> None:
+    """Remember a pass (call on exit code 0 only); the oldest entries beyond `keep` go."""
+    if directory is None:
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / key).write_text(json.dumps({"check": check.key, "at": time.time()}), encoding="utf-8")
+    entries = sorted(directory.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in entries[keep:]:
+        old.unlink(missing_ok=True)
 
 
 def skip_reason(check: Check) -> str | None:
@@ -257,6 +349,7 @@ def run_check(check: Check, scratch: Path, out: list[str]) -> int | None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", nargs="+", choices=[c.key for c in CHECKS], help="run these checks only")
+    parser.add_argument("--no-cache", action="store_true", help="run every check, even one that passed on this tree")
     parser.add_argument("--list", action="store_true", help="print the checks and the CI steps they mirror")
     opts = parser.parse_args(argv)
 
@@ -279,6 +372,13 @@ def main(argv: list[str]) -> int:
     lock = threading.Lock()
     started = time.monotonic()
 
+    directory = None if opts.no_cache else cache_dir()
+    tree = None if opts.no_cache else tree_hash()
+    main_sha = _git("rev-parse", "origin/main") or ""
+    keys: dict[str, str] = {}
+    if tree and directory:
+        keys = {c.key: cache_key(c, tree, tool_versions(c), main_sha) for c in checks if c.cache != "never"}
+
     with tempfile.TemporaryDirectory(prefix="ci-local-") as tmp:
 
         def lane(items: list[Check]) -> None:
@@ -286,7 +386,14 @@ def main(argv: list[str]) -> int:
                 if stop.is_set():
                     return
                 t, out = time.monotonic(), []
+                key = keys.get(c.key)
+                if key and cache_hit(directory, key):
+                    with lock:
+                        print(f"cached  {c.key} (passed on this tree)", flush=True)
+                    continue
                 code = run_check(c, Path(tmp), out)
+                if code == 0 and key:
+                    cache_store(directory, key, c)
                 with lock:
                     if code is None:
                         print(f"SKIPPED {c.key}: {''.join(out)} (CI still runs it)", flush=True)

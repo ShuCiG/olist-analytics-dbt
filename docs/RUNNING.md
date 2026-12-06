@@ -698,13 +698,24 @@ uv run python -m observability.cli dbt-trace --run-results transform/target/run_
 
 ```bash
 uv run pre-commit install   # pre-commit: whitespace / YAML / secrets checks, no commits to main,
-                            # sqlfluff on changed SQL, pyright + pytest on Python changes,
-                            # project evaluator when the dbt graph changes (~1-2 min)
-                            # pre-push: ci-local, every CI check that needs no cloud (12-25 min)
+                            # sqlfluff on changed SQL, ruff + the tests of the changed files,
+                            # project evaluator when the dbt graph changes (seconds to ~2 min)
+                            # pre-push: ci-local, every CI check that needs no cloud (12-25 min
+                            # the first time on a tree, seconds when the tree already passed)
 uv run python .github/scripts/ci_local.py --list         # the checks and the CI steps they mirror
 uv run python .github/scripts/ci_local.py                # all of them, as the pre-push hook does
 uv run python .github/scripts/ci_local.py --only evaluator sqlfluff
+uv run python .github/scripts/ci_local.py --no-cache     # run everything, ignore remembered passes
 ```
+
+A commit runs `ruff` on the staged files and `.github/scripts/changed_tests.py`, which maps a changed
+`x.py` to `tests/test_x.py` (a changed test file runs itself; `test_pipeline.py` and files without a
+matching test wait for the push). `pyright` and the full `pytest` run once, at push. A check that
+passed is remembered in `<git dir>/ci-local-cache/` under a key made of its command, a hash of the
+working tree (tracked and untracked files, ignored ones left out), and the uv / Python (/ `terraform`)
+versions; the same tree pushed again prints `cached ... (passed on this tree)` and takes seconds. Any
+edit, a new lock file or a new tool version is a new key; a failed or skipped check is not remembered.
+`dashboard-consumer` and `new-sources` read state outside the tree and always run.
 
 `ci_local.py` runs the CI commands as `ci-cd.yml` writes them (a test fails when one changes in the
 workflow only): sqlfluff, pyright, pytest, the audit-report and contract-versioning checks, the data
