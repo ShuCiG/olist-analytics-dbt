@@ -116,7 +116,7 @@ def install(holidays_feed: Any, weather_feed: Any, fx_feed: Any, outage: str = "
     else:
         holidays_feed.fetch_years = holiday_rows
     if outage == "weather":
-        weather_feed.make_session = lambda: session
+        weather_feed.make_session = lambda *_: session
     else:
         weather_feed.fetch_range = lambda start, end, session=None: weather_rows(start, end, states)
     if outage == "fx_all":

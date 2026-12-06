@@ -27,12 +27,17 @@ try:  # imported as ingestion.weather_feed (tests) or run as a script from inges
 except ImportError:
     from holidays_feed import make_session  # type: ignore[no-redef]
 
+from observability import logs
+
+log = logs.get_logger()
+
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 TIMEOUT = (5, 60)  # connect, read (seconds)
 MAX_DAYS_PER_REQUEST = 366
 ARCHIVE_LAG_DAYS = 7  # the archive is final a few days late; newer days are not asked for
 COST_DAYS = 70  # request cost = locations x days / 70 (measured, X-RateLimit-Cost)
 MAX_WAIT = 65.0
+WEATHER_BUDGET = 300.0  # seconds for all requests and rate-limit waits of one load (#451)
 DATE_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # State capitals: (state, latitude, longitude). One point stands for the state.
@@ -111,13 +116,13 @@ def check_chunk(body: object, start: date, end: date) -> list[dict[str, str]]:
 
 def fetch_range(start: date, end: date, session: requests.Session | None = None) -> list[dict[str, str]]:
     """Weather of every state for every day from start to end (inclusive), or an error."""
-    session = session or make_session()
+    session = session or make_session(WEATHER_BUDGET)
     rows: list[dict[str, str]] = []
     wait = 0.0
     for first, last in date_chunks(start, end):
         cost = request_cost((last - first).days + 1)
         if wait:
-            print(f"Weather: waiting {wait:.0f} s for the rate limit")
+            log.info("feed_rate_limit_wait", feed="weather", seconds=round(wait))
             time.sleep(wait)
         params = {
             "latitude": ",".join(str(lat) for _, lat, _ in STATES),

@@ -25,6 +25,10 @@ try:  # imported as ingestion.fx_feed (tests) or run as a script from ingestion/
 except ImportError:
     from holidays_feed import make_session  # type: ignore[no-redef]
 
+from observability import logs
+
+log = logs.get_logger()
+
 PTAX_URL = (
     "https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/"
     "CotacaoDolarPeriodo(dataInicial=@i,dataFinalCotacao=@f)"
@@ -117,6 +121,6 @@ def fetch_range(start: date, end: date, session: requests.Session | None = None)
             problems.append(f"{name}: {type(error).__name__}: {error}")
             continue
         if problems:
-            print(f"FX rates {start}..{end}: fallback source {name} used ({problems[0]})")
+            log.warning("feed_fallback_used", feed="fx", start=str(start), end=str(end), source=name, problem=problems[0])
         return [{**row, "source": name} for row in rows]
     raise FxError(f"no rates for {start}..{end}: " + "; ".join(problems))
