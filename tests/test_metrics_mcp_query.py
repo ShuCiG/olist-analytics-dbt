@@ -95,6 +95,23 @@ def test_limit_range(limit: int) -> None:
         query.check_limit(limit)
 
 
+@pytest.mark.parametrize("offset", [-1, query.MAX_OFFSET + 1])
+def test_offset_range(offset: int) -> None:
+    with pytest.raises(query.Refused) as refused:
+        query.check_offset(offset)
+    assert refused.value.code == "invalid_argument"
+    query.check_offset(0)
+    query.check_offset(query.MAX_OFFSET)
+
+
+def test_stable_order_ends_with_every_group_by() -> None:
+    assert query.stable_order([], ["seller"]) == ["seller"]
+    assert query.stable_order(["-item_revenue"], ["seller__state", "seller"]) == ["-item_revenue", "seller__state", "seller"]
+    # a group by already named, with or without '-', is not added again
+    assert query.stable_order(["-seller"], ["seller", "metric_time__day"]) == ["-seller", "metric_time__day"]
+    assert query.stable_order(["revenue"], []) == ["revenue"]
+
+
 def test_json_value() -> None:
     assert query.json_value(decimal.Decimal("1.5")) == 1.5
     assert query.json_value(datetime.datetime(2018, 1, 1)) == "2018-01-01T00:00:00"

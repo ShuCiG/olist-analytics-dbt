@@ -83,6 +83,7 @@ CALLS: list[tuple[str, dict[str, Any]]] = [
         {"metrics": ["revenue", "orders", "customers", "average_order_value"], "group_by": ["metric_time__day"], "limit": query.MAX_ROWS},
     ),
     ("query_metrics", {"metrics": ["item_revenue"], "group_by": ["seller"], "limit": query.MAX_ROWS}),
+    ("query_metrics", {"metrics": ["item_revenue"], "group_by": ["seller"], "limit": 1, "offset": -1}),
 ]
 
 
@@ -205,6 +206,59 @@ def test_explain_change_splits_revenue_by_order_lines_and_payments(session: tupl
 @pytest.mark.parametrize(("index", "message"), [(17, "cap of 500 rows"), (18, "cap of 50000")])
 def test_over_a_cap_comes_back_as_too_many_rows(session: tuple[set[str], dict[str, Any], list[Any]], index: int, message: str) -> None:
     refusal(session[2][index], "too_many_rows", message)
+
+
+def read_all_pages(order_by: list[str], limit: int) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Every page of the seller query, one call after the other, the way an agent follows `next_offset`."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    # the number of pages is not known before the first reply, so read generously and stop at the last one
+    for page in range(8):
+        arguments: dict[str, Any] = {"metrics": ["item_revenue"], "group_by": ["seller"], "limit": limit, "offset": page * limit}
+        if order_by:
+            arguments["order_by"] = order_by
+        calls.append(("query_metrics", arguments))
+    results = call_all(calls)[2]
+    pages = [payload(result) for result in results]
+    return results, pages
+
+
+@pytest.mark.parametrize("order_by", [[], ["-item_revenue"]])
+def test_pages_add_up_to_the_unpaged_result(order_by: list[str]) -> None:
+    """Over the cap in total, read in pages: no row lost or repeated, ties in the order stay in place (#446)."""
+    database = os.environ.get("DBT_DUCKDB_PATH", str(REPO / "data" / "olist.duckdb"))
+    with duckdb.connect(database, read_only=True) as connection:
+        sold = "order_status not in ('canceled', 'unavailable')"  # the filter of the metric item_revenue
+        (sellers,) = connection.execute(f"select count(distinct seller_id) from marts.fct_order_items where {sold}").fetchone() or (0,)
+        total = connection.execute(f"select sum(item_amount) from marts.fct_order_items where {sold}").fetchone() or (0,)
+    assert sellers > query.MAX_ROWS, "the marts have too few sellers to need a second page"
+
+    limit = query.MAX_ROWS
+    results, pages = read_all_pages(order_by, limit)
+    rows: list[dict[str, Any]] = []
+    for result, page in zip(results, pages, strict=True):
+        assert len(result.content[0].text) <= query.MAX_REPLY_CHARS
+        assert len(page["rows"]) <= limit
+        rows += page["rows"]
+        if not page["truncated"]:
+            assert page["next_offset"] is None
+            break
+        assert page["next_offset"] == len(rows)
+    else:
+        pytest.fail("the last page was not reached")
+
+    keys = [row["seller"] for row in rows]
+    assert len(keys) == len(set(keys)) == sellers
+    assert sum(row["item_revenue"] for row in rows if row["item_revenue"] is not None) == pytest.approx(float(total[0]), rel=1e-9)
+
+    # same rows, same places, on a second read
+    assert [row["seller"] for row in read_all_pages(order_by, limit)[1][0]["rows"]] == keys[:limit]
+    if order_by:
+        values = [row["item_revenue"] for row in rows]
+        assert values == sorted(values, reverse=True)
+
+
+def test_a_negative_offset_is_refused(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:
+    refusal(session[2][20], "invalid_argument", "Offset must be between")
 
 
 def test_no_reply_is_over_the_size_cap(session: tuple[set[str], dict[str, Any], list[Any]]) -> None:

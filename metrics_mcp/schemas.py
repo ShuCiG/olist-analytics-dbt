@@ -90,7 +90,8 @@ class QueryAnswer(_Model):
     status: Literal["ok"] = "ok"
     columns: Annotated[list[Column], Field(description="Keys of every row, with what each one is")]
     rows: list[dict[str, bool | int | float | str | None]]
-    truncated: bool
+    truncated: Annotated[bool, Field(description="True when more rows exist after these")]
+    next_offset: Annotated[int | None, Field(description="Set when truncated: pass it as `offset` with the same query to read the next page")] = None
     sql: str | None = None
 
 
@@ -128,7 +129,7 @@ class Explanation(_Model):
 
 
 def query_answer(
-    metrics: list[str], group_by: list[str], rows: list[dict[str, Any]], truncated: bool, sql: str | None
+    metrics: list[str], group_by: list[str], rows: list[dict[str, Any]], truncated: bool, sql: str | None, next_offset: int | None = None
 ) -> QueryAnswer:
     """Columns follow the queried names: metrics are named as asked, everything else in a row is a group by."""
     names = list(rows[0]) if rows else [*group_by, *metrics]
@@ -140,7 +141,7 @@ def query_answer(
         )
         for name in names
     ]
-    return QueryAnswer(columns=columns, rows=rows, truncated=truncated, sql=sql)
+    return QueryAnswer(columns=columns, rows=rows, truncated=truncated, next_offset=next_offset, sql=sql)
 
 
 def explanation(raw: dict[str, Any]) -> Explanation:

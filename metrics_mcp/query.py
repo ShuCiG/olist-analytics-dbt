@@ -17,6 +17,9 @@ from metrics_mcp.schemas import RefusalCode
 
 Value = bool | int | float | str
 MAX_ROWS = 500
+# A page is read as the first offset + limit + 1 rows of the ordered result (MetricFlow has no offset), so
+# the offset is bounded too: far beyond the ~3,000 sellers of the marts.
+MAX_OFFSET = 50_000
 # Claude Code cuts a tool reply at about 25,000 tokens: a 69,448-character reply never reached the
 # agent (#428). Counted on the reply's indented text, the longer of the two forms the SDK sends
 # (Claude Code read the compact one, about a quarter shorter), so both stay well below.
@@ -120,6 +123,21 @@ def check_limit(limit: int) -> None:
         raise Refused("invalid_argument", f"Limit must be between 1 and {MAX_ROWS}")
     if limit > MAX_ROWS:
         raise Refused("too_many_rows", f"Limit {limit} is over the cap of {MAX_ROWS} rows. {_NARROW}")
+
+
+def check_offset(offset: int) -> None:
+    if not 0 <= offset <= MAX_OFFSET:
+        raise Refused("invalid_argument", f"Offset must be between 0 and {MAX_OFFSET}")
+
+
+def stable_order(order_by: list[str], group_by: list[str]) -> list[str]:
+    """The caller's order, then every group by not yet in it, so no two rows tie and a page boundary is exact (#446).
+
+    Rows of one result differ in their group by values, so ordering by all of them is a total order:
+    the same query gives the same rows in the same places on every call, which paging relies on.
+    """
+    named = {name.removeprefix("-") for name in order_by}
+    return [*order_by, *(name for name in group_by if name not in named)]
 
 
 def check_reply_size(chars: int) -> None:
