@@ -1,6 +1,6 @@
 # Trino + Hive Metastore over Delta tables (#363). Spark writes the tables into ./warehouse, Trino reads
 # them through the metastore, with column-level access rules (rules.json).
-#   uv run python -m trino_lakehouse.auth      (once: creates etc/secrets)
+#   uv run python -m trino_lakehouse.auth      (once: creates etc/secrets: issuer key + users, TLS certificate)
 #   docker compose -f trino_lakehouse/docker-compose.yml up -d --wait
 # Trino 470 on purpose: images from 480 on need a CPU with x86-64-v3 and die with a glibc error elsewhere.
 services:
@@ -17,11 +17,27 @@ services:
       timeout: 5s
       retries: 60
       start_period: 20s
+  # Identity provider (#436): serves the JWKS Trino verifies against and signs tokens; standard library only
+  issuer:
+    image: python:3.12-slim
+    command: ["python", "/app/issuer.py", "/secrets/issuer.json"]
+    ports:
+      - "127.0.0.1:8091:8000"
+    volumes:
+      - ./issuer.py:/app/issuer.py:ro
+      - ./etc/secrets/issuer.json:/secrets/issuer.json:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/jwks.json', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
   trino:
     image: trinodb/trino:470
     env_file: etc/secrets/trino.env
     depends_on:
       metastore:
+        condition: service_healthy
+      issuer:
         condition: service_healthy
     ports:
       - "127.0.0.1:8090:8443"
@@ -31,6 +47,7 @@ services:
       - ./etc/secrets:/etc/trino/secrets:ro
       - ./etc/catalog:/etc/trino/catalog:ro
       - ./etc/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./etc/group-provider.properties:/etc/trino/group-provider.properties:ro
       - ./etc/rules.json:/etc/trino/rules.json:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false'"]

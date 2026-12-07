@@ -2302,6 +2302,7 @@ dashboard = [
     { name = "streamlit" },
 ]
 dev = [
+    { name = "cryptography" },
     { name = "datacontract-cli", extra = ["bigquery", "databricks", "duckdb"] },
     { name = "mcp" },
     { name = "pre-commit" },
@@ -2351,6 +2352,7 @@ dashboard = [
     { name = "streamlit", specifier = ">=1.66.1" },
 ]
 dev = [
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "datacontract-cli", extras = ["bigquery", "databricks", "duckdb"], specifier = ">=1.2.6" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pre-commit", specifier = ">=4.6.2" },

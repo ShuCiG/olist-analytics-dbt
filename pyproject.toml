@@ -34,6 +34,7 @@ metricflow = [
     "dbt-metricflow>=0.15.0",
 ]
 dev = [
+    "cryptography>=50.0.2",  # trino_lakehouse/auth.py: the issuer key and forged tokens in the tests (#436)
     "datacontract-cli[bigquery,databricks,duckdb]>=1.2.6",
     "mcp>=2.3.0",
     "pre-commit>=4.6.2",
