@@ -1,16 +1,17 @@
 {
   "catalogs": [{"allow": "all"}],
   "schemas": [
-    {"user": "admin", "owner": true},
-    {"user": "analyst", "owner": false}
+    {"group": "admins", "owner": true},
+    {"group": "analysts", "owner": false}
   ],
   "procedures": [
-    {"user": "admin", "privileges": ["EXECUTE"]}
+    {"group": "admins", "privileges": ["EXECUTE"]}
   ],
   "tables": [
-    {"user": "admin", "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
+    {"group": "admins", "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
+    {"user": "rules-evaluator", "catalog": "delta", "schema": "olist", "table": "customers", "privileges": ["SELECT"]},
     {
-      "user": "analyst", "catalog": "delta", "schema": "olist", "table": "customers", "privileges": ["SELECT"],
+      "group": "analysts", "catalog": "delta", "schema": "olist", "table": "customers", "privileges": ["SELECT"],
       "columns": [
         {"name": "customer_id", "allow": false},
         {"name": "customer_unique_id", "mask": "lower(to_hex(sha256(to_utf8(customer_unique_id))))"},
@@ -19,13 +20,13 @@
         {"name": "customer_state", "allow": false}
       ],
       "filter": "customer_state = 'SP'",
-      "filter_environment": {"user": "admin"}
+      "filter_environment": {"user": "rules-evaluator"}
     },
     {
-      "user": "analyst", "catalog": "delta", "schema": "olist", "table": "orders", "privileges": ["SELECT"],
+      "group": "analysts", "catalog": "delta", "schema": "olist", "table": "orders", "privileges": ["SELECT"],
       "columns": [{"name": "customer_id", "allow": false}]
     },
-    {"user": "analyst", "catalog": "delta", "schema": "olist", "table": "order_payments", "privileges": ["SELECT"]},
-    {"user": "analyst", "catalog": "system", "privileges": ["SELECT"]}
+    {"group": "analysts", "catalog": "delta", "schema": "olist", "table": "order_payments", "privileges": ["SELECT"]},
+    {"group": "analysts", "catalog": "system", "privileges": ["SELECT"]}
   ]
 }

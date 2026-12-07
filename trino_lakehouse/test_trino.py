@@ -1,4 +1,5 @@
-"""Trino over the Delta tables (#363, #379): metric parity, signed identities, column denial, masking, row filter.
+"""Trino over the Delta tables (#363, #379, #436): metric parity, issuer-signed identities and groups, column denial,
+masking, row filter.
 
 Needs the Compose stack and the loaded tables:
     uv run python -m trino_lakehouse.auth
@@ -12,11 +13,15 @@ when that file has no `marts.fct_orders`.
 
 import hashlib
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
 import duckdb
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from trino_lakehouse import auth, client
 
@@ -105,14 +110,48 @@ def test_request_without_a_token_is_rejected() -> None:
 
 
 def test_token_signed_with_another_key_is_rejected() -> None:
-    forged = auth.token("admin", key=b"not-the-trino-key-not-the-trino")
+    """A well-formed token with the right claims, signed by a stranger's RSA key: the JWKS does not verify it."""
+    forged = auth.forge("admin", key=rsa.generate_private_key(public_exponent=65537, key_size=2048))
     with pytest.raises(client.TrinoError, match="HTTP 401"):
         client.execute("select 1", "admin", bearer=forged)
 
 
 def test_expired_token_is_rejected() -> None:
     with pytest.raises(client.TrinoError, match="HTTP 401"):
-        client.execute("select 1", "admin", bearer=auth.token("admin", ttl=-60))
+        client.execute("select 1", "admin", bearer=auth.forge("admin", ttl=-60))
+
+
+def test_token_of_another_issuer_is_rejected() -> None:
+    """Signed with the right key, but claiming to come from somewhere else."""
+    with pytest.raises(client.TrinoError, match="HTTP 401"):
+        client.execute("select 1", "admin", bearer=auth.forge("admin", issuer="http://elsewhere:8000"))
+
+
+def test_token_for_another_audience_is_rejected() -> None:
+    with pytest.raises(client.TrinoError, match="HTTP 401"):
+        client.execute("select 1", "admin", bearer=auth.forge("admin", audience="another-service"))
+
+
+def test_issuer_refuses_a_wrong_password() -> None:
+    form = urllib.parse.urlencode({"username": "admin", "password": "not-the-password"}).encode()
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(urllib.request.Request(f"{auth.ISSUER_URL}/token", data=form), timeout=30)
+    assert refused.value.code == 401
+
+
+def test_a_valid_token_of_a_user_in_no_group_reads_nothing() -> None:
+    """Signed by the issuer's key with every claim right, but the user is in no group of Trino's group file."""
+    token = auth.forge("stranger")
+    with pytest.raises(client.TrinoError, match="Access Denied"):
+        client.execute("select count(*) from delta.olist.order_payments", "stranger", bearer=token)
+
+
+def test_admins_and_analysts_see_different_columns() -> None:
+    admin = {r[0] for r in client.execute("show columns from delta.olist.customers", "admin")}
+    analyst = {r[0] for r in client.execute("show columns from delta.olist.customers", "analyst")}
+    assert set(PII["customers"]) <= admin
+    assert not set(PII["customers"]) & analyst
+    assert analyst < admin
 
 
 def test_analyst_token_cannot_claim_to_be_admin_in_the_header() -> None:

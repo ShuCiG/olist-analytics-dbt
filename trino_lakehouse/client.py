@@ -26,7 +26,7 @@ def _call(request: urllib.request.Request) -> dict[str, Any]:
 def execute(sql: str, user: str, *, bearer: str | None = None, claimed_user: str | None = None) -> list[list[Any]]:
     """Run one statement as `user` and return all rows.
 
-    The identity is a JWT minted for `user`; `bearer` replaces it (`""` sends none). `claimed_user` sets a
+    The identity is a JWT the issuer gives `user` (its groups pick the rules); `bearer` replaces it (`""` sends none). `claimed_user` sets a
     different X-Trino-User header, which Trino must refuse.
     """
     token = auth.token(user) if bearer is None else bearer
