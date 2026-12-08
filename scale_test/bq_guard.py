@@ -5,7 +5,9 @@
 Compiles the selected nodes (models and their tests) for the `ci` target, sends every
 compiled query to BigQuery as a dry run (free, nothing is read or written) and adds up
 what a real run would bill: bytes processed, at least 10 MiB per query (BigQuery's
-minimum). Exits 1 above --max-gib, or when a query cannot be estimated (an upstream table
+minimum). Exits 1 above --max-gib, when nothing was compiled (a typo in --select would
+otherwise read "0 GiB" and pass), when --expected-queries is given and the count differs,
+or when a query cannot be estimated (an upstream table
 that does not exist yet): run the layers in order, estimating each after the one before it
 is built. The dataset comes from DBT_CI_SCHEMA (and DBT_RAW_SCHEMA for the raw tables).
 """
@@ -52,11 +54,12 @@ def estimate(queries: dict[str, str]) -> tuple[dict[str, int], dict[str, str]]:
     return billed, failed
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--select", required=True, help="dbt selector of the layer, e.g. path:models/staging")
     parser.add_argument("--max-gib", type=float, required=True, help="refuse above this many GiB billed")
-    args = parser.parse_args()
+    parser.add_argument("--expected-queries", type=int, help="exit 1 unless exactly this many queries compile")
+    args = parser.parse_args(argv)
 
     queries = compile_nodes(args.select)
     billed, failed = estimate(queries)
@@ -66,6 +69,12 @@ def main() -> None:
     print(f"{len(billed)} queries estimated, {total / GIB:.2f} GiB billed (limit {args.max_gib} GiB)")
     for name, message in failed.items():
         print(f"NOT ESTIMATED {name}: {message}")
+    if not queries:
+        print(f"NOTHING COMPILED for --select {args.select!r}: the gate would pass vacuously")
+        sys.exit(1)
+    if args.expected_queries is not None and len(queries) != args.expected_queries:
+        print(f"EXPECTED {args.expected_queries} queries, compiled {len(queries)}")
+        sys.exit(1)
     if failed or total > args.max_gib * GIB:
         sys.exit(1)
 
