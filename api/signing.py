@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 
 CLIENT_HEADER = "X-Client-Id"
 TIMESTAMP_HEADER = "X-Timestamp"
+MAX_TIMESTAMP_DIGITS = 12
 NONCE_HEADER = "X-Nonce"
 SIGNATURE_HEADER = "X-Signature"
 NONCE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -81,7 +82,8 @@ def verify(
         raise SignatureError(
             "missing-signature", f"{CLIENT_HEADER}, {TIMESTAMP_HEADER}, {NONCE_HEADER} and {SIGNATURE_HEADER} are required"
         )
-    if not timestamp.isascii() or not timestamp.isdigit():
+    # Length cap: int() of thousands of digits raises ValueError, of hundreds overflows the subtraction
+    if not timestamp.isascii() or not timestamp.isdigit() or len(timestamp) > MAX_TIMESTAMP_DIGITS:
         raise SignatureError("bad-timestamp", f"{TIMESTAMP_HEADER} must be unix seconds")
     if abs(now - int(timestamp)) > window_seconds:
         raise SignatureError("stale-timestamp", f"{TIMESTAMP_HEADER} is outside the {window_seconds} s window")
