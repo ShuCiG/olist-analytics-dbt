@@ -174,6 +174,13 @@ async def test_two_requests_at_once_with_one_key_and_different_bodies_make_one_j
     assert len(api.runner.submitted) == 1
 
 
+@pytest.mark.parametrize("digits", [13, 400, 5000])
+async def test_oversized_timestamp_is_401_not_500(api: Api, digits: int):
+    response = await api.call("GET", "/v1/jobs/x", headers={"X-Timestamp": "9" * digits})
+    assert response.status_code == 401
+    assert response.json()["type"] == "urn:olist-api:problem:bad-timestamp"
+
+
 async def test_expired_timestamp_is_401(api: Api):
     response = await api.call("GET", "/v1/jobs/x", at=NOW - 301)
     assert response.status_code == 401
