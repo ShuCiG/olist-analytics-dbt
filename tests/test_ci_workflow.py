@@ -405,6 +405,16 @@ def test_databricks_cleans_up_and_alerts() -> None:
     assert set(jobs["notify-failure"]["needs"]) == set(jobs) - {"notify-failure"}
 
 
+@pytest.mark.parametrize("workflow", [WORKFLOW, DATABRICKS], ids=lambda p: p.name)
+def test_drop_guard_step_matches_the_refusal_text(workflow: Path) -> None:
+    # An auth or network failure also exits non-zero: the step must see the macro's own message (#487)
+    macro = (ROOT / "transform" / "macros" / "drop_isolated_datasets.sql").read_text(encoding="utf-8")
+    steps = [s for j in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in j.get("steps", [])]
+    (step,) = [s for s in steps if str(s.get("name", "")).startswith("Drop guard refuses")]
+    assert "is outside target" in macro
+    assert 'grep -q "is outside target"' in step["run"]
+
+
 def test_databricks_checks_both_contracts() -> None:
     # D64: input contract on the fresh load (before dbt), output contract on the build
     job = _databricks()["jobs"]["dbt-build-databricks"]

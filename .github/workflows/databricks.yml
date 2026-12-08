@@ -103,8 +103,15 @@ jobs:
         env:
           DBT_CI_SCHEMA: marts_guard_check
         run: |
-          if uv run dbt run-operation drop_isolated_datasets --target databricks_ci; then
+          # Only the macro's own refusal counts: an auth or network failure also exits non-zero
+          # and proves nothing about the guard (#487)
+          if output=$(uv run dbt run-operation drop_isolated_datasets --target databricks_ci 2>&1); then
             echo "::error::drop_isolated_datasets accepted schema '$DBT_CI_SCHEMA'"
+            exit 1
+          fi
+          echo "$output"
+          if ! grep -q "is outside target" <<< "$output"; then
+            echo "::error::drop_isolated_datasets failed, but not with the guard's refusal"
             exit 1
           fi
 
