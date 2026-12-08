@@ -982,13 +982,15 @@ jobs:
         timeout-minutes: 15  # a hung feed call must not eat the job limit
         run: |
           uv run python ingestion/pipeline.py --destination bigquery | tee ingest.log
-          echo "orders_loaded=$(tail -n 1 ingest.log | jq '.orders_loaded')" >> "$GITHUB_OUTPUT"
-          echo "labels_loaded=$(tail -n 1 ingest.log | jq '.labels_loaded')" >> "$GITHUB_OUTPUT"
-          echo "holidays_loaded=$(tail -n 1 ingest.log | jq '.holidays_loaded')" >> "$GITHUB_OUTPUT"
-          echo "weather_loaded=$(tail -n 1 ingest.log | jq '.weather_loaded')" >> "$GITHUB_OUTPUT"
-          echo "fx_loaded=$(tail -n 1 ingest.log | jq '.fx_loaded')" >> "$GITHUB_OUTPUT"
-          echo "new_columns=$(tail -n 1 ingest.log | jq -c '.new_columns // {}')" >> "$GITHUB_OUTPUT"
-          echo "removed_columns=$(tail -n 1 ingest.log | jq -c '.removed_columns // {}')" >> "$GITHUB_OUTPUT"
+          # A last line that is not JSON fails the step here; inside $(...) it would only empty the outputs (#474)
+          status=$(tail -n 1 ingest.log | jq -ce .)
+          echo "orders_loaded=$(jq '.orders_loaded' <<< "$status")" >> "$GITHUB_OUTPUT"
+          echo "labels_loaded=$(jq '.labels_loaded' <<< "$status")" >> "$GITHUB_OUTPUT"
+          echo "holidays_loaded=$(jq '.holidays_loaded' <<< "$status")" >> "$GITHUB_OUTPUT"
+          echo "weather_loaded=$(jq '.weather_loaded' <<< "$status")" >> "$GITHUB_OUTPUT"
+          echo "fx_loaded=$(jq '.fx_loaded' <<< "$status")" >> "$GITHUB_OUTPUT"
+          echo "new_columns=$(jq -c '.new_columns // {}' <<< "$status")" >> "$GITHUB_OUTPUT"
+          echo "removed_columns=$(jq -c '.removed_columns // {}' <<< "$status")" >> "$GITHUB_OUTPUT"
 
       # Warns once order tables stop receiving new months (static dump, D18)
       - name: dbt source freshness (target prod)
