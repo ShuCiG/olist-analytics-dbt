@@ -299,6 +299,9 @@ def test_loads_after_a_deletion_request_require_the_request_table() -> None:
     # The loader's failure must fail the step, not be swallowed by `| tee`: explicit bash = pipefail
     ingest = {s.get("id"): s for s in jobs["deploy-prod"]["steps"]}["ingest"]
     assert "| tee ingest.log" in ingest["run"]
+    # The status line is parsed once outside $(...), so a non-JSON last line fails the step (#474)
+    assert "status=$(tail -n 1 ingest.log | jq -ce .)" in ingest["run"]
+    assert "tail -n 1 ingest.log | jq" not in ingest["run"].split("jq -ce .)", 1)[1]
     assert jobs["deploy-prod"]["defaults"]["run"]["shell"] == "bash"
 
 
