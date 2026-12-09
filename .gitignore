@@ -54,6 +54,7 @@ docs/PROGRESS.md
 .audit/
 
 # Claude Code per-user settings
+.claude/settings.json
 .claude/settings.local.json
 
 # Terraform (infra/): provider cache, local state, saved plans, operator variables
