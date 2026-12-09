@@ -317,3 +317,26 @@ def test_prod_deploy_builds_the_model_every_time_and_mails_through_its_own_job()
     assert notify["needs"] == "deploy-prod" and "id-token" not in notify["permissions"]
     (send,) = [s for s in notify["steps"] if s.get("run")]
     assert "${{" not in send["run"] and send["env"]["SLO_ALERTS"] == "${{ needs.deploy-prod.outputs.slo_alerts }}"
+
+
+def test_report_script_survives_a_truncated_previous_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    def truncated(*_: object, **__: object) -> None:
+        raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr(REPORT.urllib.request, "urlopen", truncated)
+    assert REPORT.load_previous("https://example.invalid/data.json") is None
+
+
+def test_stub_step_removes_the_state_of_a_failed_report() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+    stub = workflow[workflow.index("- name: SLO report stub") :]
+    stub = stub[: stub.index("\n      - name:", 10)] if "\n      - name:" in stub[10:] else stub
+    assert "rm -f _site/slo/data.json" in stub
+
+
+def test_report_script_writes_the_alerts_before_the_state_files() -> None:
+    source = (ROOT / ".github" / "scripts" / "slo_report.py").read_text(encoding="utf-8")
+    main = source[source.index("def main()") :]
+    assert main.index("GITHUB_OUTPUT") < main.index('"data.json"') < main.index('"index.html"')

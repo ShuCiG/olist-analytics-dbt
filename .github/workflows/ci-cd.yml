@@ -1210,6 +1210,8 @@ jobs:
         if: steps.slo.outcome == 'failure'
         run: |
           mkdir -p _site/slo
+          # No new state when the report failed: the next deploy compares with the last good one (#472)
+          rm -f _site/slo/data.json
           echo '<!doctype html><meta charset="utf-8"><title>Data SLOs</title><p>The SLO page failed to build in the last deploy; see the GitHub Actions log.</p>'             > _site/slo/index.html
           echo "::warning::SLO report failed: published a stub at /slo/"
 

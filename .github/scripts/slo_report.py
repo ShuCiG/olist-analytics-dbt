@@ -64,7 +64,7 @@ def load_previous(source: str | None) -> dict[str, Any] | None:
             with urllib.request.urlopen(source, timeout=20) as response:
                 return json.load(response)
         return json.loads(Path(source).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    except Exception as error:  # a truncated response (IncompleteRead) is not an OSError
         print(f"No previous SLO report ({error}): every flagged SLO counts as new")
         return None
 
@@ -177,10 +177,6 @@ def main() -> None:
     run_time = run_time_row_duckdb(args.duckdb) if args.duckdb else run_time_row_bigquery()
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     report = build_report(config, rows, runs, args.today, now, run_time)
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "data.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
-    (args.out / "index.html").write_text(load_site().render(report, config), encoding="utf-8")
-
     for s in report["slos"]:
         print(slo.describe(s))
     previous = load_previous(args.previous)
@@ -191,10 +187,14 @@ def main() -> None:
     creep = slo.run_time_change(report["run_time"], previous)
     print(f"Run time: {report['run_time']['state']}. {slo.describe_run_time(report['run_time'])}")
     entries = flagged + back + ([creep] if creep else [])
+    # The alerts first (#472): the files are the state the next deploy compares with, so they
+    # are written only once the alerts exist; a failure from here on leaves no new state behind
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as f:
             f.write(f"alerts={json.dumps(entries, separators=(',', ':'))}\n")
-
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "data.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    (args.out / "index.html").write_text(load_site().render(report, config), encoding="utf-8")
 
 if __name__ == "__main__":
     main()
