@@ -11,6 +11,7 @@ literals, `count(distinct)`, plain joins), like the dbt models do.
 
 import datetime as dt
 import os
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -52,6 +53,10 @@ DEFAULT_PERIOD = (dt.date(2017, 1, 1), dt.date(2018, 8, 31))
 MAX_BYTES_BILLED = 1_000_000_000
 QUERY_TIMEOUT_MS = 60_000
 CACHE_ENTRIES = 256
+# Billed bytes this process may spend per UTC day (#460). The project's daily query quota is shared
+# with the deploy, CI and Airflow: a script clicking through date ranges must not use it up. The
+# normal use of the app is a few hundred MB a day; at the limit the app says so until the next day.
+DAILY_BYTES_BUDGET = 4 * 1024**3
 
 # Statuses that never turned into a sale: left out of revenue KPIs
 LOST_STATUSES = ("canceled", "unavailable")
@@ -124,13 +129,45 @@ def _job_config():
     return bigquery.QueryJobConfig(maximum_bytes_billed=MAX_BYTES_BILLED, job_timeout_ms=QUERY_TIMEOUT_MS)
 
 
+class DailyBudget:
+    """Bytes billed per UTC day; thread-safe (Streamlit runs a thread per session)."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self._day = dt.date.min
+        self._spent = 0
+        self._lock = threading.Lock()
+
+    def _roll(self, today: dt.date) -> None:
+        if today != self._day:
+            self._day, self._spent = today, 0
+
+    def exhausted(self, today: dt.date | None = None) -> bool:
+        with self._lock:
+            self._roll(today or dt.datetime.now(dt.UTC).date())
+            return self._spent >= self.limit
+
+    def add(self, billed: int, today: dt.date | None = None) -> None:
+        with self._lock:
+            self._roll(today or dt.datetime.now(dt.UTC).date())
+            self._spent += billed
+
+
+BUDGET = DailyBudget(DAILY_BYTES_BUDGET)
+
+
 @st.cache_data(ttl="1h", max_entries=CACHE_ENTRIES, show_spinner=False)
 def query(sql: str) -> pd.DataFrame:
     """Run a query, cached for an hour (BigQuery bills per scan)."""
     if BACKEND == "bigquery":
         # Results are chart-sized: plain REST, no BigQuery Storage API client
+        if BUDGET.exhausted():
+            st.error("The daily query budget of this public app is used up. It resets at 00:00 UTC.")
+            st.stop()  # not cached: the same query runs again once the day rolls over
+            raise RuntimeError("daily query budget used up")  # outside a running app st.stop does nothing
         job = _client().query(sql, job_config=_job_config())
         df = job.to_dataframe(create_bqstorage_client=False)
+        BUDGET.add(job.total_bytes_billed or 0)
     else:
         import duckdb
 
