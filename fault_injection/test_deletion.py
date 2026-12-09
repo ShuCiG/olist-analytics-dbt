@@ -14,7 +14,7 @@ import duckdb
 import pytest
 
 from fault_injection.dump import LAST_CLEAN_MONTH, clean_rows, write_dump
-from fault_injection.runner import AS_OF_NEW, copy_baseline, db_path, dbt, ingest
+from fault_injection.runner import AS_OF_CLEAN, AS_OF_NEW, copy_baseline, db_path, dbt, ingest
 
 # The request table itself holds the ids, on purpose: it keeps them out of later loads
 REQUESTS_SCHEMA = "pii_keys"
@@ -35,7 +35,24 @@ def person_values() -> tuple[list[str], set[str]]:
     review_ids = {r["review_id"] for r in rows["order_reviews"] if r["order_id"] in order_ids}
     # customer_key on DuckDB: the fixed development key (macros/customer_key.sql)
     keys = {hashlib.sha256(f"olist-dev-key|{p}".encode()).hexdigest() for p in people}
-    return people, set(people) | customer_ids | order_ids | review_ids | keys
+    translations = {label_text(r) for r in review_ids}
+    return people, set(people) | customer_ids | order_ids | review_ids | translations | keys
+
+
+def label_text(review_id: str) -> str:
+    return f"Translation of {review_id}"
+
+
+def write_review_labels(directory: Path) -> Path:
+    """A label for every review of the dump, as the loader reads them (#476): the erased
+    people's translations sit in raw.review_labels and in the CSV, which reloads them."""
+    directory.mkdir()
+    rows = clean_rows()["order_reviews"]
+    with (directory / "batch_000.csv").open("w", encoding="utf-8", newline="") as f:
+        f.write("review_id,sentiment,topic,translation_en,labeled_by,guidelines_version\n")
+        for r in rows:
+            f.write(f"{r['review_id']},positive,general,{label_text(r['review_id'])},test,1\n")
+    return directory
 
 
 def tables_holding(db: Path, values: set[str]) -> dict[str, int]:
@@ -74,6 +91,11 @@ def deleted(baseline: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[P
     work = tmp_path_factory.mktemp("del")
     copy_baseline(baseline, work)
     people, values = person_values()
+    labels = write_review_labels(work / "labels")
+    # Labels of every review are in raw before the requests, like prod's
+    dump = write_dump(clean_rows(), work / "kaggle")
+    labelled = ingest(work, dump, AS_OF_CLEAN, "--until", LAST_CLEAN_MONTH, labels=labels)
+    assert labelled.returncode == 0, labelled.stdout + labelled.stderr
     outputs = []
     for person in people:
         dbt(work, AS_OF_NEW, "run-operation", "request_deletion", "--args", f"{{customer_unique_id: {person}}}")
@@ -81,7 +103,7 @@ def deleted(baseline: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[P
     applied = dbt(work, AS_OF_NEW, "run-operation", "apply_deletion_requests")
     assert applied.returncode == 0, applied.stdout[-4000:]
     again = dbt(work, AS_OF_NEW, "run-operation", "apply_deletion_requests")
-    loaded = ingest(work, write_dump(clean_rows(), work / "kaggle"), AS_OF_NEW, "--next")
+    loaded = ingest(work, dump, AS_OF_NEW, "--next", labels=labels)
     assert loaded.returncode == 0, loaded.stdout + loaded.stderr
     dbt(work, AS_OF_NEW, "build", "--exclude", "package:elementary")
     outputs.append(dbt(work, AS_OF_NEW, "run-operation", "check_deletion_requests"))
@@ -125,6 +147,15 @@ def test_the_scan_finds_the_loaded_person_before(baseline: Path) -> None:
 def test_no_table_holds_a_value_of_the_people(deleted: tuple[Path, set[str], list[str]]) -> None:
     work, values, _ = deleted
     assert tables_holding(db_path(work), values) == {}
+
+
+def test_labels_of_the_people_are_gone_and_the_others_stay(deleted: tuple[Path, set[str], list[str]]) -> None:
+    work, values, _ = deleted
+    with duckdb.connect(str(db_path(work)), read_only=True) as con:
+        kept = {r[0] for r in con.execute("select review_id from raw.review_labels").fetchall()}
+    theirs = {v for v in values if v.startswith("review")}
+    assert theirs and not kept & theirs
+    assert kept  # the control: other people's labels are loaded
 
 
 def test_the_load_after_the_deletion_brings_everyone_else(deleted: tuple[Path, set[str], list[str]]) -> None:

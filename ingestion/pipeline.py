@@ -465,6 +465,45 @@ def read_deletion_requests(pipeline: dlt.Pipeline, destination: str) -> frozense
     return frozenset(row[0] for row in rows or [])
 
 
+def deleted_review_ids_table(destination: str) -> str:
+    """The review ids of erased people (dbt's `deleted_reviews_relation`), next to the request table."""
+    schema = deletion_requests_table(destination).strip("`").split(".")[-2]
+    return f"`{GCP_PROJECT_ID}.{schema}.deleted_review_ids`" if destination == "bigquery" else f"{schema}.deleted_review_ids"
+
+
+def read_deleted_review_ids(pipeline: dlt.Pipeline, destination: str) -> frozenset[str]:
+    """Review ids `apply_deletion_requests` took out of raw with their person (#476).
+
+    The labels CSVs in the repo still hold their rows; without this list a changed
+    CSV would load them back. No table: nobody was erased (or the destination has
+    no request table), nothing to leave out.
+    """
+    table = deleted_review_ids_table(destination)
+    try:
+        with pipeline.sql_client() as client:
+            rows = client.execute_sql(f"select review_id from {table}")
+    except DatabaseUndefinedRelation:
+        return frozenset()
+    return frozenset(row[0] for row in rows or [])
+
+
+def review_ids_of_people(dump: SourceDump, people: frozenset[str]) -> frozenset[str]:
+    """Review ids of the dump's orders of `people`, loaded or not yet (#476).
+
+    The tombstone table holds the reviews apply found in raw; a person's reviews of
+    months the load has not reached are not there yet, and their labels (in the repo's
+    CSVs) must stay out of raw all the same.
+    """
+    if not people:
+        return frozenset()
+    _, customer_ids = suppress_people(dump.table("customers"), people)
+    keys = dump.order_keys
+    if "customer_id" not in keys.column_names:
+        return frozenset()
+    order_ids = keys.filter(pc.field("customer_id").isin(customer_ids))["order_id"]
+    return frozenset(str(r) for r in dump.order_rows("order_reviews", order_ids)["review_id"].to_pylist() if r)
+
+
 def suppress_people(customers: pa.Table, people: frozenset[str]) -> tuple[pa.Table, pa.Array]:
     """Customers without the requested people, and the dropped rows' `customer_id`s.
 
@@ -644,7 +683,7 @@ def label_new_reviews(pipeline: dlt.Pipeline, labels_dir: Path) -> None:
     classify_api.label_new_reviews(texts, labels_dir, max_texts=LABEL_MAX_TEXTS)
 
 
-def load_review_labels(pipeline: dlt.Pipeline, labels_dir: Path) -> int:
+def load_review_labels(pipeline: dlt.Pipeline, labels_dir: Path, erased: frozenset[str] = frozenset()) -> int:
     """Replace raw.review_labels when the label files changed; returns the rows loaded.
 
     Not tied to the order months: labels change with the repo, not with the dump, and
@@ -652,6 +691,14 @@ def load_review_labels(pipeline: dlt.Pipeline, labels_dir: Path) -> int:
     The files' sha is stored in every row, so an unchanged repo costs one query.
     """
     table, sha = read_review_labels(labels_dir)
+    if table.num_rows and erased:
+        left_out = pc.field("review_id").isin(pa.array(sorted(erased), pa.string()))
+        removed = sorted(str(r) for r in table.filter(left_out)["review_id"].to_pylist())
+        if removed:
+            # The stored sha covers the left-out ids too: a person erased after the labels
+            # were loaded changes it once, and the reload drops their rows
+            sha = hashlib.sha256((sha + ",".join(removed)).encode()).hexdigest()[:16]
+            table = table.filter(~left_out)
     if not table.num_rows:
         log.info("No review label files: review_labels not loaded")
         return 0
@@ -1174,7 +1221,10 @@ def run() -> None:
             log.info(f"Source columns missing in {table}: {', '.join(columns)} (loaded as nulls)")
         status = orders_status(pipeline)
     label_new_reviews(pipeline, LABELS_DIR)
-    labels_loaded = load_review_labels(pipeline, LABELS_DIR)
+    erased = read_deleted_review_ids(pipeline, args.destination) | review_ids_of_people(
+        dump, read_deletion_requests(pipeline, args.destination)
+    )
+    labels_loaded = load_review_labels(pipeline, LABELS_DIR, erased)
     holidays_loaded = load_holidays(pipeline, datetime.now(UTC).date())
     weather_loaded = load_weather(pipeline, datetime.now(UTC).date())
     fx_loaded = load_fx_rates(pipeline, datetime.now(UTC).date())

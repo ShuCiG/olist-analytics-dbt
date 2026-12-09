@@ -48,6 +48,19 @@
 {% endmacro %}
 
 
+{#
+    Review ids of the erased people's reviews (`<requests schema>.deleted_review_ids`).
+    The review labels (translations of the review text) are loaded from CSVs in the
+    repo by review id, and no order is left to find a deleted review by: the ids are
+    what keeps those labels out of raw after a reload. Opaque ids, no link to a
+    person once raw is clean; they live next to the requests.
+#}
+{% macro deleted_reviews_relation() %}
+    {% set requests = deletion_requests_relation() %}
+    {{ return(api.Relation.create(database=requests.database, schema=requests.schema, identifier='deleted_review_ids', type='table')) }}
+{% endmacro %}
+
+
 {% macro deletion_requests_exist(requests) %}
     {{ return(adapter.get_relation(database=requests.database, schema=requests.schema, identifier=requests.identifier) is not none) }}
 {% endmacro %}
@@ -277,11 +290,31 @@
             {% do log("Emptied " ~ relation ~ " (dlt merge staging)", info=true) %}
         {% endfor %}
 
+        {% set reviews = source('olist', 'order_reviews') %}
+        {% set labels = source('labels', 'review_labels') %}
+        {% set erased_reviews = deleted_reviews_relation() %}
+        {% if relation_exists(reviews) %}
+            {% if not relation_exists(erased_reviews) %}
+                {% do run_query('create table ' ~ erased_reviews ~ ' (review_id ' ~ dbt.type_string() ~ ' not null)') %}
+            {% endif %}
+            {% do run_query('insert into ' ~ erased_reviews ~ ' (review_id) select distinct review_id from ' ~ reviews ~ ' where review_id is not null and ' ~ conditions.order_id ~ ' and review_id not in (select review_id from ' ~ erased_reviews ~ ')') %}
+        {% endif %}
+
         {% for table in ['order_items', 'order_payments', 'order_reviews'] if relation_exists(source('olist', table)) %}
             {% set deleted = execute_counting('delete from ' ~ source('olist', table) ~ ' where ' ~ conditions.order_id) %}
             {% set total.rows = total.rows + (deleted or 0) %}
             {% do log("Deleted " ~ deleted ~ " rows from " ~ source('olist', table), info=true) %}
         {% endfor %}
+        {# Not relation_exists(erased_reviews): dbt's relation cache doesn't know the table created above #}
+        {% if relation_exists(reviews) %}
+            {# A review id another order still uses stays (the dump repeats some): its label is not the erased person's alone #}
+            {% do run_query('delete from ' ~ erased_reviews ~ ' where review_id in (select review_id from ' ~ reviews ~ ')') %}
+            {% if relation_exists(labels) %}
+                {% set deleted = execute_counting('delete from ' ~ labels ~ ' where review_id in (select review_id from ' ~ erased_reviews ~ ')') %}
+                {% set total.rows = total.rows + (deleted or 0) %}
+                {% do log("Deleted " ~ deleted ~ " rows from " ~ labels, info=true) %}
+            {% endif %}
+        {% endif %}
         {% set deleted = execute_counting('delete from ' ~ source('olist', 'orders') ~ ' where ' ~ conditions.customer_id) %}
         {% set total.rows = total.rows + (deleted or 0) %}
         {% do log("Deleted " ~ deleted ~ " rows from " ~ source('olist', 'orders'), info=true) %}
@@ -321,6 +354,8 @@
     {% set customers = source('olist', 'customers') %}
     {% set orders = source('olist', 'orders') %}
     {% set applied_log = deletion_log_relation() %}
+    {% set erased_reviews = deleted_reviews_relation() %}
+    {% set erased_reviews_exist = relation_exists(erased_reviews) %}
     {% set q = deletion_subqueries(requests, deletion_applied_filter(applied_log) if applied_only else none) %}
 
     {% set schemas = [] %}
@@ -333,7 +368,7 @@
     {% set checked = [] %}
     {% for database, schema in schemas | unique | sort %}
         {% for relation in schema_relations(database, schema)
-            if relation.type == 'table' and not same_table(relation, requests) and not same_table(relation, applied_log) %}
+            if relation.type == 'table' and not same_table(relation, requests) and not same_table(relation, applied_log) and not same_table(relation, erased_reviews) %}
             {% set columns = column_names(relation) %}
             {% set where = [] %}
             {% if 'customer_unique_id' in columns %}
@@ -347,6 +382,10 @@
             {% endif %}
             {% if 'order_id' in columns and not same_table(relation, orders) %}
                 {% do where.append('order_id not in (select order_id from ' ~ orders ~ ')') %}
+            {% endif %}
+            {% if 'review_id' in columns and 'order_id' not in columns and erased_reviews_exist %}
+                {# Keyed by review only (the labels): no order to match, the erased ids stand in #}
+                {% do where.append('review_id in (select review_id from ' ~ erased_reviews ~ ')') %}
             {% endif %}
             {% if where %}
                 {% set rows = run_query('select count(*) from ' ~ relation ~ ' where ' ~ where | join(' or ')).columns[0].values()[0] %}
