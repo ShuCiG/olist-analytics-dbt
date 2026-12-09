@@ -543,6 +543,24 @@ def test_deletion_request_leaves_the_person_out_of_every_load(run, dump: Path) -
     assert pipeline.loaded_until(pipeline.dlt.pipeline("olist_duckdb")) == "2016-12"
 
 
+def test_labels_of_an_erased_person_stay_out_of_raw(run, dump: Path, tmp_path: Path) -> None:
+    """#476: a changed label CSV must not bring back the translation of a deleted review."""
+    with_people(dump)
+    run("--until", "2016-09")
+    assert [r[0] for r in raw_labels(run.db)] == ["rv_o1", "rv_o3"]
+    request_deletion(run.db, "p1")
+    # What apply_deletion_requests leaves for the loader: the review ids it erased
+    with duckdb.connect(str(run.db)) as con:
+        con.execute("create table pii_keys.deleted_review_ids (review_id varchar)")
+        con.execute("insert into pii_keys.deleted_review_ids values ('rv_o1')")
+        con.execute("delete from raw.review_labels where review_id = 'rv_o1'")
+    # o4 (p1, 2016-12) is not loaded yet: its label is left out by the dump, not the list
+    write_labels(tmp_path / "labels" / "batch_001.csv", [("rv_o4", "mixed"), ("rv_o5", "neutral")])
+    status = run("--until", "2016-09")
+    assert status["labels_loaded"] == 2
+    assert [r[0] for r in raw_labels(run.db)] == ["rv_o3", "rv_o5"]
+
+
 def test_full_refresh_with_a_deletion_request_loads_everyone_else(run, dump: Path) -> None:
     with_people(dump)
     run("--until", "2016-09")

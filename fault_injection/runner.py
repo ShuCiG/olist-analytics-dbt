@@ -28,6 +28,9 @@ from ingestion import pipeline
 feeds.install(pipeline.holidays_feed, pipeline.weather_feed, pipeline.fx_feed, os.environ.get("FEED_OUTAGE", ""))
 dump = sys.argv.pop(1)
 pipeline.kagglehub.dataset_download = lambda _: dump
+if os.environ.get("FAULT_LABELS_DIR"):  # review labels of a test, not the repo's
+    from pathlib import Path
+    pipeline.LABELS_DIR = Path(os.environ["FAULT_LABELS_DIR"])
 pipeline.main()
 """
 # Elementary's clock: the last order of the months loaded so far
@@ -38,7 +41,7 @@ def db_path(work: Path) -> Path:
     return work / "data" / "olist.duckdb"  # the contract's `local` server reads data/olist.duckdb
 
 
-def env_for(work: Path, as_of: str, outage: str = "") -> dict[str, str]:
+def env_for(work: Path, as_of: str, outage: str = "", labels: Path | None = None) -> dict[str, str]:
     # No API key: the loader would send unlabelled review texts to the Claude API (D92)
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "ANTHROPIC_API_KEY")}
     return env | {
@@ -48,17 +51,22 @@ def env_for(work: Path, as_of: str, outage: str = "") -> dict[str, str]:
         "PYTHONPATH": str(ROOT),
         "PYTHONUTF8": "1",
         "FEED_OUTAGE": outage,
+        "FAULT_LABELS_DIR": str(labels or ""),
     }
 
 
-def run(work: Path, as_of: str, cwd: Path, *command: str, outage: str = "") -> subprocess.CompletedProcess[str]:
-    env = env_for(work, as_of, outage)
+def run(
+    work: Path, as_of: str, cwd: Path, *command: str, outage: str = "", labels: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = env_for(work, as_of, outage, labels)
     return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
-def ingest(work: Path, dump: Path, as_of: str, *args: str, outage: str = "") -> subprocess.CompletedProcess[str]:
+def ingest(
+    work: Path, dump: Path, as_of: str, *args: str, outage: str = "", labels: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     command = (sys.executable, "-c", INGEST, str(dump), "--duckdb-path", str(db_path(work)), *args)
-    return run(work, as_of, ROOT, *command, outage=outage)
+    return run(work, as_of, ROOT, *command, outage=outage, labels=labels)
 
 
 def tool(name: str) -> str:
