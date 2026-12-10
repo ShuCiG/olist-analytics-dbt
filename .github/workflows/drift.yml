@@ -71,6 +71,8 @@ jobs:
       # -detailed-exitcode: 0 no changes, 1 error, 2 changes (drift or unapplied
       # code). The changed resources go to the log before the error line (the
       # failure email quotes the log up to it) and the full plan to the job summary.
+      # Both are public: personal email addresses are masked (#482; resource keys
+      # of IAM members carry them too).
       - name: terraform plan
         run: |
           set +e
@@ -78,16 +80,16 @@ jobs:
           code=$?
           set -e
           if [ "$code" -eq 2 ]; then
-            grep -E '^  # |^Plan:' plan.txt
+            grep -E '^  # |^Plan:' plan.txt | python3 ../.github/scripts/mask_emails.py
             echo "::error::Live GCP differs from infra/ (console change or unapplied code), full plan in the job summary"
             {
               echo '## Terraform drift'
               echo '```'
-              terraform show -no-color drift.tfplan
+              terraform show -no-color drift.tfplan | python3 ../.github/scripts/mask_emails.py
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            cat plan.txt
+            python3 ../.github/scripts/mask_emails.py < plan.txt
           fi
           exit "$code"
 
