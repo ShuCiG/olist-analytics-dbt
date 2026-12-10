@@ -1,8 +1,11 @@
 """CI workflow guards: every job is watched by the failure email, a broken alert setup
 fails loudly, and the prod identity never reaches a PR job."""
 
+import http.client
 import importlib.util
+import json
 import re
+import smtplib
 from pathlib import Path
 
 import pytest
@@ -375,6 +378,78 @@ def test_main_exits_1_without_secret(monkeypatch: pytest.MonkeyPatch, capsys: py
         notify_failure.main()
     assert exc.value.code == 1
     assert "::error::" in capsys.readouterr().out
+
+
+def test_send_retries_transient_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def flaky(*_args: object) -> None:
+        calls.append(1)
+        if len(calls) < 3:
+            raise OSError("connection reset")
+
+    waits: list[float] = []
+    monkeypatch.setattr(notify_failure, "send_once", flaky)
+    notify_failure.send(GOOD_URI, ["a@example.com"], "s", "<p>x</p>", sleep=waits.append)
+    assert len(calls) == 3 and waits == [10, 30]
+
+
+def test_send_gives_up_after_the_last_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def down(*_args: object) -> None:
+        raise smtplib.SMTPServerDisconnected("gone")
+
+    monkeypatch.setattr(notify_failure, "send_once", down)
+    with pytest.raises(smtplib.SMTPServerDisconnected):
+        notify_failure.send(GOOD_URI, ["a@example.com"], "s", "<p>x</p>", sleep=lambda _s: None)
+
+
+def test_send_does_not_retry_a_refused_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def refused(*_args: object) -> None:
+        calls.append(1)
+        raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
+
+    monkeypatch.setattr(notify_failure, "send_once", refused)
+    with pytest.raises(smtplib.SMTPAuthenticationError):
+        notify_failure.send(GOOD_URI, ["a@example.com"], "s", "<p>x</p>", sleep=lambda _s: None)
+    assert len(calls) == 1
+
+
+def test_failed_jobs_names_timed_out_and_cancelled_jobs_without_their_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs = [
+        {"name": "lint", "conclusion": "success", "steps": []},
+        {"name": "build", "conclusion": "timed_out", "id": 1, "html_url": "u1", "steps": [{"name": "dbt", "conclusion": "cancelled"}]},
+        {"name": "deploy", "conclusion": "cancelled", "id": 2, "html_url": "u2", "steps": []},
+    ]
+
+    def api(path: str) -> str:
+        if path.endswith("/logs"):
+            raise http.client.IncompleteRead(b"partial")
+        return json.dumps({"jobs": jobs})
+
+    monkeypatch.setattr(notify_failure, "gh_api", api)
+    found = notify_failure.failed_jobs("o/r", "9", {})
+    assert [(j.name, j.steps) for j in found] == [("build", ["dbt"]), ("deploy", [])]
+    assert "IncompleteRead" in found[0].html
+
+
+def test_main_sends_a_short_email_when_the_api_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setenv("ALERT_EMAILS", "a@example.com")
+    monkeypatch.setenv("SMTP_CONN", GOOD_URI)
+
+    def api_down(_path: str) -> str:
+        raise TimeoutError("read timed out")
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(notify_failure, "gh_api", api_down)
+    monkeypatch.setattr(notify_failure, "send", lambda _uri, _to, subject, html: sent.append((subject, html)))
+    notify_failure.main()
+    ((subject, html),) = sent
+    assert "FAILED: run 42" in subject
+    assert "https://github.com/owner/repo/actions/runs/42" in html and "TimeoutError" in html
 
 
 DATABRICKS = ROOT / ".github" / "workflows" / "databricks.yml"

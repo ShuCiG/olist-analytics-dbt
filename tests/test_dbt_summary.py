@@ -112,3 +112,20 @@ def test_to_html_without_docs_names_the_test() -> None:
     html = dbt_summary.to_html("", block, {})
     assert "(no description in the test&#x27;s yml)" in html
     assert "dbt test: relationships_customers_zip" in html
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"nodes": {"t": {"resource_ty',
+        '{"metadata": {}}',
+        '{"nodes": {"t": {"resource_type": "test", "description": "d", "config": null}}}',
+        "[]",
+    ],
+)
+def test_unreadable_manifest_gives_no_descriptions(tmp_path: Path, content: str) -> None:
+    # A truncated or foreign manifest must not stop the failure email (#473)
+    path = tmp_path / "manifest.json"
+    path.write_text(content, encoding="utf-8")
+    docs = dbt_summary.test_docs(path)
+    assert docs == {} or set(docs) == {"t"}

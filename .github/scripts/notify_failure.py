@@ -19,14 +19,16 @@ Local test against a past run:
     SMTP_CONN=... ALERT_EMAILS=you@example.com python .github/scripts/notify_failure.py
 """
 
+import http.client
 import json
 import os
 import re
 import smtplib
 import ssl
 import sys
-import urllib.error
+import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.message import EmailMessage
 from html import escape
@@ -38,6 +40,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from alerting import dbt_summary, email_html
 
 EXCERPT_LINES = 30
+# A job that did not finish on its own is a failure too: the email must name it
+FAILED = {"failure", "timed_out", "cancelled"}
+# SMTP: attempts and the waits between them (transient network / server errors)
+SEND_ATTEMPTS = 3
+SEND_BACKOFF_S = (10, 30)
 GH_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z ?")  # Actions log line prefix
 
 
@@ -79,13 +86,13 @@ def failed_jobs(repo: str, run_id: str, docs: dict[str, dbt_summary.TestDoc]) ->
     jobs = json.loads(gh_api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"))["jobs"]
     result = []
     for job in jobs:
-        if job["conclusion"] != "failure":
+        if job["conclusion"] not in FAILED:
             continue
-        steps = [s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"]
+        steps = [s["name"] for s in job.get("steps", []) if s["conclusion"] in FAILED]
         try:
             html = excerpt(gh_api(f"repos/{repo}/actions/jobs/{job['id']}/logs"), docs)
-        except urllib.error.URLError as err:
-            html = f"<p>(log not available: {escape(str(err))})</p>"
+        except (OSError, http.client.HTTPException) as err:  # URLError, timeouts, IncompleteRead
+            html = f"<p>(log not available: {escape(type(err).__name__)}: {escape(str(err))})</p>"
         result.append(FailedJob(job["name"], job["html_url"], steps, html))
     return result
 
@@ -104,7 +111,24 @@ def config_error(to: list[str], conn_uri: str) -> str | None:
     return None
 
 
-def send(conn_uri: str, to: list[str], subject: str, html: str) -> None:
+def send(conn_uri: str, to: list[str], subject: str, html: str, sleep: Callable[[float], None] = time.sleep) -> None:
+    """`send_once`, retried on transient errors (#473). A refused login is not retried:
+    the same credentials fail the same way."""
+    for attempt in range(SEND_ATTEMPTS):
+        try:
+            send_once(conn_uri, to, subject, html)
+            return
+        except smtplib.SMTPAuthenticationError:
+            raise
+        except (smtplib.SMTPException, OSError) as err:
+            if attempt == SEND_ATTEMPTS - 1:
+                raise
+            wait = SEND_BACKOFF_S[min(attempt, len(SEND_BACKOFF_S) - 1)]
+            print(f"::warning::SMTP attempt {attempt + 1} failed ({type(err).__name__}: {err}), retrying in {wait} s")
+            sleep(wait)
+
+
+def send_once(conn_uri: str, to: list[str], subject: str, html: str) -> None:
     """Send with an Airflow-style SMTP URI (same flags: disable_ssl / disable_tls)."""
     uri = urlsplit(conn_uri)
     extra = {k: v[0] for k, v in parse_qs(uri.query).items()}
@@ -132,6 +156,33 @@ def main() -> None:
     if error := config_error(to, os.environ.get("SMTP_CONN", "")):
         print(f"::error::No failure email sent: {error}")
         sys.exit(1)
+    try:
+        subject, html = report(repo, run_id)
+    except Exception as err:  # any error: still say that the run failed
+        print(f"::warning::Full failure report not built ({type(err).__name__}: {err}), sending a short one")
+        subject, html = short_report(repo, run_id, err)
+    send(os.environ["SMTP_CONN"], to, subject, html)
+    print(f"email: {subject} -> {', '.join(to)}")
+
+
+def short_report(repo: str, run_id: str, err: BaseException) -> tuple[str, str]:
+    """The email when the API or the manifest failed: the run link and the error type."""
+    url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
+    title = os.environ.get("EVENT_TITLE") or "workflow run"
+    html = email_html.page(
+        "FAILED",
+        "Run failed",
+        f"<b>{escape(title)}</b> failed in GitHub Actions. The failed jobs could not be listed "
+        f"({escape(type(err).__name__)}): open the run.",
+        "",
+        links=[("Open the run", url)],
+        footer=f"{repo} · GitHub Actions · recipients: repo variable ALERT_EMAILS",
+    )
+    return f"[{repo.split('/')[-1]} CI/CD] FAILED: run {run_id} ({title})", html
+
+
+def report(repo: str, run_id: str) -> tuple[str, str]:
+    """Subject and HTML of the full email: every failed job with its log excerpt."""
     run = json.loads(gh_api(f"repos/{repo}/actions/runs/{run_id}"))
     # Test descriptions: the CI dbt job's manifest (artifact), else none
     docs = dbt_summary.test_docs(os.environ.get("DBT_MANIFEST", "transform/target/manifest.json"))
@@ -155,13 +206,12 @@ def main() -> None:
         "FAILED",
         f"{names} failed",
         intro,
-        sections or "<p>(no failed job found: cancelled or still running?)</p>",
+        sections or "<p>(no failed job found: still running?)</p>",
         links=[("Open the run", run["html_url"])],
         footer=f"{repo} · GitHub Actions · recipients: repo variable ALERT_EMAILS",
     )
     subject = f"[{repo.split('/')[-1]} CI/CD] FAILED: {names} ({title})"
-    send(os.environ["SMTP_CONN"], to, subject, html)
-    print(f"email: {subject} -> {', '.join(to)}")
+    return subject, html
 
 
 if __name__ == "__main__":
