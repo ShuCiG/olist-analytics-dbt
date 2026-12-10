@@ -73,3 +73,9 @@ def test_static_page_inlines_manifest_and_catalog() -> None:
 def test_static_page_fails_on_a_changed_docs_page() -> None:
     with pytest.raises(ValueError, match="static format changed"):
         docs_catalog.static_page("<html></html>", "{}", "{}")
+
+
+def test_static_page_escapes_a_script_end_in_the_data() -> None:
+    page = docs_catalog.static_page('<script>m = "MANIFEST.JSON INLINE DATA"; c = "CATALOG.JSON INLINE DATA"</script>', '{"m": "</script><b>"}', '{"c": "</script>"}')
+    assert page.count("</script>") == 1
+    assert r"<\/script><b>" in page
