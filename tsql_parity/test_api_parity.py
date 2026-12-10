@@ -45,14 +45,23 @@ def csv_dir() -> Path:
     return Path(raw)
 
 
+def unavailable(reason: str) -> None:
+    """Skip locally; fail in CI, where the step before loaded SQL Server: there a missing
+    table or a broken helper is a regression, not a missing setup (#484)."""
+    if os.environ.get("CI"):
+        pytest.fail(f"{reason} (CI loads SQL Server before this test)")
+    pytest.skip(reason)
+
+
 def require_loaded_sql_server() -> None:
     """The job runs with skip_load: the raw tables must be there already (the parity run before this test)."""
     try:
         rows = mssql.query("select count(*) from raw_orders")
     except Exception as error:
-        pytest.skip(f"SQL Server with the loaded tables is not reachable: {error}")
+        unavailable(f"SQL Server with the loaded tables is not reachable: {error}")
+        return
     if not rows or rows[0][0] == 0:
-        pytest.skip("SQL Server tables are empty: run `python -m tsql_parity.run` first")
+        unavailable("SQL Server tables are empty: run `python -m tsql_parity.run` first")
 
 
 @asynccontextmanager
