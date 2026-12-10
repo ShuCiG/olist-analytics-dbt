@@ -58,24 +58,40 @@ def trace_airflow_tasks(prov, skip: tuple[str, ...] = ("trace_run",)) -> int:
         return 0
 
 
+def dbt_spans(prov, run_results: Path, manifest: Path, run_start: str | None) -> dict:
+    """Spans of the dbt nodes; none when the files are missing, stale or unreadable."""
+    log = logs.get_logger()
+    if not (run_results.exists() and manifest.exists()):
+        return {"stages": {}, "nodes": 0}
+    try:
+        results = json.loads(run_results.read_text(encoding="utf-8"))
+        if not is_current(results, run_start):
+            log.info("dbt_results_stale", generated_at=results["metadata"]["generated_at"])
+            return {"stages": {}, "nodes": 0}
+        return dbt_trace.trace_dbt(prov, results, json.loads(manifest.read_text(encoding="utf-8")))
+    except Exception as error:  # a truncated file or a new dbt schema: the root span still goes out
+        log.warning("dbt_trace_failed", error=f"{type(error).__name__}: {error}")
+        return {"stages": {}, "nodes": 0}
+
+
 def run_dbt_trace(run_results: Path, manifest: Path, run_start: str | None) -> int:
+    """Always exits 0: tracing only reports, so its bug must not fail the CI build (and
+    with it the prod deploy) or the Airflow run (`trace_run`, #475). Errors are logged."""
     logs.configure()
     log = logs.get_logger()
-    prov = tracing.provider()
-    result: dict = {"stages": {}, "nodes": 0}
-    if run_results.exists() and manifest.exists():
-        results = json.loads(run_results.read_text(encoding="utf-8"))
-        if is_current(results, run_start):
-            result = dbt_trace.trace_dbt(prov, results, json.loads(manifest.read_text(encoding="utf-8")))
-        else:
-            log.info("dbt_results_stale", generated_at=results["metadata"]["generated_at"])
-    tasks = trace_airflow_tasks(prov)  # before `end`: the root span covers them
-    starts = [s for s, _ in result["stages"].values()]
-    start = dbt_trace.to_ns(run_start) if run_start else (min(starts) if starts else time.time_ns())
-    end = max([*(e for _, e in result["stages"].values()), time.time_ns()] if run_start else [start, *(e for _, e in result["stages"].values())])
-    tracing.emit_root(prov, start, end, attributes={"run_id": logs.run_key()})
-    prov.force_flush()
-    log.info("run_traced", nodes=result["nodes"], tasks=tasks, trace_id=tracing.trace_id_for(logs.run_key()))
+    try:
+        prov = tracing.provider()
+        result = dbt_spans(prov, run_results, manifest, run_start)
+        tasks = trace_airflow_tasks(prov)  # before `end`: the root span covers them
+        ends = [e for _, e in result["stages"].values()]
+        starts = [s for s, _ in result["stages"].values()]
+        start = dbt_trace.to_ns(run_start) if run_start else (min(starts) if starts else time.time_ns())
+        end = max([*ends, time.time_ns()] if run_start else [start, *ends])
+        tracing.emit_root(prov, start, end, attributes={"run_id": logs.run_key()})
+        prov.force_flush()
+        log.info("run_traced", nodes=result["nodes"], tasks=tasks, trace_id=tracing.trace_id_for(logs.run_key()))
+    except Exception as error:
+        log.warning("run_trace_failed", error=f"{type(error).__name__}: {error}")
     return 0
 
 

@@ -3,8 +3,13 @@
 A test that forgot to fake a feed (Open-Meteo, BCB, BrasilAPI) used to sit in urllib3's retry
 loop after a 429 and hang the pre-push run for 30+ minutes. Loopback stays open (local
 servers in tests); child processes are not covered, only this interpreter.
+
+No git repository from the environment either: a git hook (pre-push runs the whole suite)
+exports GIT_DIR / GIT_INDEX_FILE, and a test running git in tmp_path then wrote to the real
+repository (#502).
 """
 
+import os
 import socket
 from typing import Any
 
@@ -26,3 +31,9 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         _connect(self, address)
 
     monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
+@pytest.fixture(autouse=True)
+def no_outer_git_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name)

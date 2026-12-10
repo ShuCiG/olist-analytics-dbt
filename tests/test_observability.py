@@ -143,6 +143,24 @@ def test_missing_results_give_only_the_root_span(run_env: Path, tmp_path: Path) 
     assert [s["name"] for s in spans_of(run_env)] == [tracing.ROOT_NAME]
 
 
+@pytest.mark.parametrize("content", ['{"metadata": {"generated_at": "2026-11-30T10:', '{"metadata": {}}', "[]"])
+def test_unreadable_results_keep_the_root_span(run_env: Path, tmp_path: Path, content: str) -> None:
+    # Tracing only reports: a broken file must not fail the build, the deploy or the DAG run (#475)
+    (tmp_path / "rr.json").write_text(content, encoding="utf-8")
+    (tmp_path / "m.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
+    args = ["dbt-trace", "--run-results", str(tmp_path / "rr.json"), "--manifest", str(tmp_path / "m.json"), "--run-start"]
+    assert cli.main([*args, "2026-11-30T10:00:00+00:00"]) == 0
+    assert [s["name"] for s in spans_of(run_env)] == [tracing.ROOT_NAME]
+
+
+def test_a_tracing_bug_exits_0(run_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("exporter bug")
+
+    monkeypatch.setattr(tracing, "emit_root", broken)
+    assert cli.main(["dbt-trace", "--run-results", str(tmp_path / "no.json"), "--manifest", str(tmp_path / "no.json")]) == 0
+
+
 def test_logging_survives_a_replaced_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
     """configure() once, stderr swapped and closed afterwards (what pytest's capture does
     between tests): the next record goes to the current stderr, no 'closed file' error."""
