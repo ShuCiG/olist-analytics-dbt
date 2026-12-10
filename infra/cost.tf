@@ -5,12 +5,12 @@
 # account, not only this project.
 resource "google_billing_budget" "monthly" {
   billing_account = var.billing_account
-  display_name    = "zł2 Monthly Budget Alert"
+  display_name    = "zł1 Monthly Budget Alert"
 
   amount {
     specified_amount {
       currency_code = "PLN"
-      units         = "2"
+      units         = "1"
     }
   }
 
