@@ -113,6 +113,10 @@ TRACE_ENV = {"OLIST_RUN_KEY": "{{ dag.dag_id }}__{{ run_id }}"}
 # Retries (warehouses with retries, D53): see wait_for_producer
 PRODUCER_TASK_ID = "dbt.dbt_producer_watcher"
 PRODUCER_TIMEOUT = pendulum.duration(minutes=20)
+# A hung load must fail (and send the run's email) instead of holding the next runs
+# (max_active_runs=1) in silence (#470). 1,700 runs to 2026-12-10 took 27-36 s
+# (median) and 306 s at most; the feeds have their own budgets (120-300 s).
+INGEST_TIMEOUT = pendulum.duration(minutes=30)
 # Final states of the producer (Cosmos' PRODUCER_TERMINAL_STATES, a private module)
 PRODUCER_DONE = {"success", "failed", "skipped", "upstream_failed", "removed"}
 RETRY_DELAY = pendulum.duration(minutes=1)
@@ -362,6 +366,7 @@ def build_dag(wh: Warehouse) -> DAG:
             cwd=str(PROJECT_DIR),
             env={**wh.env, **TRACE_ENV},
             append_env=True,
+            execution_timeout=INGEST_TIMEOUT,
             **({"pool": wh.pool} if wh.pool else {}),
         )
 
