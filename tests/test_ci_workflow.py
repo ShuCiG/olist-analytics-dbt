@@ -57,6 +57,9 @@ def test_prod_build_is_slim_only_on_a_trusted_baseline() -> None:
     # Each of these must force a full build (D66)
     for condition in ("prod-state/manifest.json", "$MANUAL", "$ORDERS_LOADED", "$LABELS_LOADED", "$HOLIDAYS_LOADED", "$WEATHER_LOADED", "$FX_LOADED", "uv.lock"):
         assert condition in scope["run"], f"full-build condition missing: {condition}"
+    # A failed deploy since the baseline may have loaded rows it never built (#462)
+    assert 'failed_deploys.py "$BASELINE_RUN"' in scope["run"]
+    assert "steps.baseline.outputs.run_id" in scope["env"]["BASELINE_RUN"]
     assert "steps.ingest.outputs.orders_loaded" in scope["env"]["ORDERS_LOADED"]
     assert "steps.ingest.outputs.labels_loaded" in scope["env"]["LABELS_LOADED"]
     assert "steps.ingest.outputs.holidays_loaded" in scope["env"]["HOLIDAYS_LOADED"]

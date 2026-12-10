@@ -1008,6 +1008,7 @@ jobs:
             --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last // empty | "\(.workflow_run.id) \(.workflow_run.head_sha)"') || true
           if [ -n "$run_id" ] && gh run download "$run_id" --name prod-manifest --dir prod-state; then
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::No prod manifest found, Elementary's models and the build run in full"
           fi
@@ -1018,12 +1019,17 @@ jobs:
       # the macros they call, configs, and everything downstream). Full build when
       # that baseline isn't enough: no manifest, a manual run (the way to rebuild
       # prod), orders, review labels, holidays, weather or exchange rates loaded by this run (new data is no project change),
-      # deletion requests applied by this run (rows left raw: everything built from it is stale), or a changed
+      # deletion requests applied by this run (rows left raw: everything built from it is stale), a changed
       # uv.lock (a dbt or adapter upgrade changes materialization SQL, which the
-      # state comparison doesn't see).
+      # state comparison doesn't see), or a prod deploy on main since the baseline
+      # that started and did not succeed: it may have loaded rows and built nothing
+      # from them, and this run's load finds nothing new (#462; the Airflow DAG has
+      # the same guard).
       - name: Build scope
         id: scope
         env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN: ${{ steps.baseline.outputs.run_id }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
           ORDERS_LOADED: ${{ steps.ingest.outputs.orders_loaded }}
           LABELS_LOADED: ${{ steps.ingest.outputs.labels_loaded }}
@@ -1042,6 +1048,8 @@ jobs:
           elif [ "$WEATHER_LOADED" != 0 ]; then reason="the load brought ${WEATHER_LOADED:-an unknown number of} weather rows"
           elif [ "$FX_LOADED" != 0 ]; then reason="the load brought ${FX_LOADED:-an unknown number of} new exchange rates"
           elif ! git diff --quiet "$BASELINE_SHA" HEAD -- uv.lock; then reason="uv.lock changed since ${BASELINE_SHA:0:7} (or that commit is unknown)"
+          elif ! failed=$(python3 .github/scripts/failed_deploys.py "$BASELINE_RUN"); then reason="the deploys since run $BASELINE_RUN could not be listed"
+          elif [ -n "$failed" ]; then reason="prod deploy did not succeed in run(s) $failed since the baseline run $BASELINE_RUN"
           fi
           if [ -n "${reason:-}" ]; then
             echo "scope=full" >> "$GITHUB_OUTPUT"
