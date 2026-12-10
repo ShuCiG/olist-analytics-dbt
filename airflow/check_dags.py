@@ -233,6 +233,10 @@ for dag_id in sorted(EXPECTED & set(bag.dag_ids)):
                 file=sys.stderr,
             )
             missing.add(dag_id)
+    # A hung load fails the run instead of blocking the next ones (#470)
+    if "dlt_ingest" in dag.task_ids and not dag.get_task("dlt_ingest").execution_timeout:
+        print(f"{dag_id}: dlt_ingest has no execution_timeout", file=sys.stderr)
+        missing.add(dag_id)
     if dag_id == "olist_elt_duckdb":
         pooled = {t.task_id for t in dag.tasks if t.pool == "duckdb"}
         if pooled != DUCKDB_WRITERS:
