@@ -56,6 +56,9 @@ def static_page(index_html: str, manifest_text: str, catalog_text: str) -> str:
     for placeholder in (MANIFEST_PLACEHOLDER, CATALOG_PLACEHOLDER):
         if placeholder not in index_html:
             raise ValueError(f"dbt's docs page has no {placeholder}: its static format changed")
+    # The JSON sits inside a <script>: "</" would end it (a baseline from a foreign run, #461);
+    # "<\/" is the same string in JSON
+    manifest_text, catalog_text = (text.replace("</", r"<\/") for text in (manifest_text, catalog_text))
     return index_html.replace(MANIFEST_PLACEHOLDER, manifest_text).replace(CATALOG_PLACEHOLDER, catalog_text)
 
 

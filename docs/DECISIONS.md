@@ -1487,3 +1487,8 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - Change: the script computes the alerts and writes the `alerts` output first, then `data.json` and `index.html`; reading the previous report catches any exception. The stub step, which runs when the report step failed, deletes `_site/slo/data.json`, so the next deploy compares with nothing and treats every flagged SLO as new. `notify-slo` runs `always()`, so alerts computed before a late failure are still sent.
 - Cost: after a failed report the next deploy may send an alert again. That is the intended side: a duplicate email over a missing one.
 - Not done: `notify-failure` on a failed SLO step (the step stays optional, D111).
+
+## D161 · 2026-12-09 · The prod baseline must come from this repository's own run (#461)
+- Problem: three jobs (slim CI, the BigQuery CI build, the prod deploy) pick the newest `prod-manifest` artifact whose run has `head_branch == "main"`. A fork PR from a branch named `main` that uploads an artifact of that name passed the filter: the deploy's slim scope could then be built from a foreign manifest, and its `catalog.json` went into the docs page as inline JSON.
+- Change: all three filters also require `head_repository_id == repository_id`. `docs_catalog.static_page` escapes `</` as `<\/` in the inlined manifest and catalog (valid JSON, cannot end the `<script>`).
+- Limit: the repository setting "require approval for all external contributors" (checked by the owner, 2026-12-07) already keeps fork runs from starting unapproved; this removes the dependence on that setting.

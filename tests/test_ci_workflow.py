@@ -587,3 +587,11 @@ def test_ingest_steps_have_a_step_timeout() -> None:
         for step in steps:
             limit = step.get("timeout-minutes")
             assert limit and limit < jobs[job]["timeout-minutes"], f"{job}: {step['name']} needs a step timeout"
+
+
+def test_prod_manifest_comes_only_from_a_run_of_this_repository() -> None:
+    """#461: a fork PR from a branch named main can upload an artifact of the same name."""
+    text = (ROOT / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+    filters = [line for line in text.splitlines() if '.workflow_run.head_branch == "main"' in line]
+    assert len(filters) == 3
+    assert all(".workflow_run.head_repository_id == .workflow_run.repository_id" in line for line in filters)
