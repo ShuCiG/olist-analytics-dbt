@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
+from typing import Any
 
 from . import email_html
 
@@ -71,16 +72,23 @@ def summary(lines: list[str]) -> tuple[str, list[str]]:
 
 
 def test_docs(manifest_path: str | Path) -> dict[str, TestDoc]:
-    """Test name → business description + unit, for tests that have a description."""
+    """Test name → business description + unit, for tests that have a description.
+
+    Empty when the manifest is missing or unreadable (truncated artifact, other
+    schema): the alert then goes out without descriptions rather than not at all.
+    """
     path = Path(manifest_path)
     if not path.is_file():
         return {}
-    nodes = json.loads(path.read_text(encoding="utf-8"))["nodes"].values()
-    return {
-        n["name"]: TestDoc(n["description"], n["config"].get("meta", {}).get("alert_unit", "rows"))
-        for n in nodes
-        if n["resource_type"] == "test" and n.get("description")
-    }
+    docs: dict[str, TestDoc] = {}
+    try:
+        for n in json.loads(path.read_text(encoding="utf-8"))["nodes"].values():
+            if n.get("resource_type") == "test" and n.get("description"):
+                config: dict[str, Any] = n.get("config") or {}
+                docs[n["name"]] = TestDoc(n["description"], config.get("meta", {}).get("alert_unit", "rows"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return docs
 
 
 def findings(block: list[str], docs: dict[str, TestDoc]) -> tuple[list[Finding], list[str]]:
