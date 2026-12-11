@@ -136,6 +136,19 @@ def test_pr_comments_never_meet_pr_code() -> None:
     assert not [s for s in job["steps"] if "uses" in s], "no checkout or action in the comment job"
 
 
+def test_pr_write_token_never_meets_pr_code() -> None:
+    """A job that may write PR comments has no checkout or action step (#468)."""
+    jobs = _jobs()
+    writers = {name for name, job in jobs.items() if (job.get("permissions") or {}).get("pull-requests") == "write"}
+    assert writers == {"pr-comments", "tsql-parity-comment"}
+    for name in writers:
+        assert not [s for s in jobs[name]["steps"] if "uses" in s], f"{name}: no checkout or action"
+    assert "pull-requests" not in jobs["tsql-parity"]["permissions"]
+    comment = jobs["tsql-parity-comment"]
+    assert comment["needs"] == "tsql-parity" and "needs.tsql-parity.result != 'skipped'" in comment["if"]
+    assert "--name tsql-parity-report" in comment["steps"][0]["run"]
+
+
 def _secrets(job: dict) -> set[str]:
     return set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(job)))
 
