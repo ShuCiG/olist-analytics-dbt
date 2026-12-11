@@ -5,9 +5,14 @@
 1. rows are filtered and grouped;
 2. a group with fewer than `k` distinct people is dropped, and so is a group whose sensitive column shows fewer
    than `l` distinct values (the row disappears, its size is not published);
-3. the people behind every released group are compared with the groups released earlier. If two groups differ by
-   1 to k-1 people, subtracting their aggregates would isolate those people, so the query is refused and nothing
-   is released or logged.
+3. the people behind every released group are compared with the groups released earlier, and the query is refused
+   (nothing released or logged) when subtracting answers would isolate 1 to k-1 people:
+   - two groups differ by 1 to k-1 people (one minus the other), or
+   - a group, minus all the smaller groups released inside it, leaves 1 to k-1 people (A = B + C + {x}: the
+     answers for A, B and C give x's value even when every pair differs by k or more).
+
+The guard covers subtraction of nested groups. It does not solve the general case (any linear combination of
+overlapping answers), and it adds no noise and has no query budget: see "Not covered" in privacy/README.md.
 
 Totals are never added to a release: a total next to suppressed groups would give them back by subtraction.
 """
@@ -21,6 +26,9 @@ Scalar = str | int | float | bool | None
 Record = Mapping[str, Scalar]
 
 PERSON = "token"
+
+# One text for every refusal: the number of people a subtraction would isolate is itself information.
+_REFUSAL = "refused: with earlier releases this answer would describe fewer than k people"
 
 
 class QueryRefused(Exception):
@@ -113,11 +121,19 @@ class GuardedDataset:
 
     def _refuse_if_differencing(self, cells: Sequence[frozenset[str]]) -> None:
         k = self.config.k
+        new = set(cells)
         for cell in cells:
             for earlier in self._released:
-                gap = len(cell ^ earlier)
-                if 0 < gap < k:
-                    raise QueryRefused(
-                        f"refused: a released group and this one differ by {gap} people (fewer than k={k}); "
-                        "subtracting them would isolate those people"
-                    )
+                if 0 < len(cell ^ earlier) < k:
+                    raise QueryRefused(_REFUSAL)
+        # Cells of one query are disjoint, so a cell holds other cells only from other queries. A union of the
+        # cells inside a group is subtracted as if they were disjoint; where they overlap the guard refuses more
+        # than needed, which is the safe side.
+        pool = self._released | new
+        for outer in pool:
+            parts = [cell for cell in pool if cell < outer]
+            if outer not in new and new.isdisjoint(parts):
+                continue  # this combination was checked when its last group was released
+            left = len(outer.difference(*parts))
+            if parts and 0 < left < k:
+                raise QueryRefused(_REFUSAL)

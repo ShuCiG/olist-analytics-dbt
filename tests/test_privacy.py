@@ -225,7 +225,7 @@ def test_second_query_with_one_more_filter_is_refused() -> None:
     rows: list[Record] = [{"token": f"p{i}", "vip": int(i == 0), "score": i} for i in range(8)]
     data = GuardedDataset(rows, PrivacyConfig(k=5, l=1))
     assert data.run(Query(measure="score")).rows[0]["n"] == 8
-    with pytest.raises(QueryRefused, match="differ by 1"):
+    with pytest.raises(QueryRefused, match="fewer than k people"):
         data.run(Query(filters={"vip": 0}, measure="score"))
     # the refused query was not answered and not logged: the first one can still be asked again
     assert data.run(Query(measure="score")).rows[0]["n"] == 8
@@ -237,6 +237,41 @@ def test_group_by_then_filtered_group_by_is_refused() -> None:
     data.run(Query(group_by=("city",), measure="score"))
     with pytest.raises(QueryRefused):
         data.run(Query(group_by=("city",), filters={"tier": 0}, measure="score"))  # 7 vs 8 people
+
+
+def _two_cities_and_one_outlier() -> list[Record]:
+    """Cities b and c with 5 people each, city x with 1: x is suppressed when grouping by city."""
+    return [
+        {"token": f"{city}{i}", "city": city, "score": 10 if city == "x" else 1}
+        for city, size in (("b", 5), ("c", 5), ("x", 1))
+        for i in range(size)
+    ]
+
+
+def test_total_after_group_by_is_refused_though_every_pair_differs_by_k() -> None:
+    """b and c released, x suppressed; the total over 11 people differs from b and from c by 6 >= k, yet
+    total - b - c is x alone: n and mean of the three answers give x's score."""
+    data = GuardedDataset(_two_cities_and_one_outlier(), PrivacyConfig(k=5, l=1))
+    release = data.run(Query(group_by=("city",), measure="score"))
+    assert [r["city"] for r in release.rows] == ["b", "c"] and release.suppressed_groups == 1
+    with pytest.raises(QueryRefused):
+        data.run(Query(measure="score"))
+
+
+def test_group_by_after_total_is_refused() -> None:
+    data = GuardedDataset(_two_cities_and_one_outlier(), PrivacyConfig(k=5, l=1))
+    assert data.run(Query(measure="score")).rows[0]["n"] == 11
+    with pytest.raises(QueryRefused):
+        data.run(Query(group_by=("city",), measure="score"))
+
+
+def test_refusal_text_does_not_tell_the_gap() -> None:
+    rows: list[Record] = [{"token": f"p{i}", "vip": int(i < 2), "score": i} for i in range(8)]
+    data = GuardedDataset(rows, PrivacyConfig(k=5, l=1))
+    data.run(Query(measure="score"))
+    with pytest.raises(QueryRefused) as refused:
+        data.run(Query(filters={"vip": 0}, measure="score"))
+    assert not any(ch.isdigit() for ch in str(refused.value))
 
 
 def test_repeating_a_query_and_far_apart_queries_are_fine() -> None:

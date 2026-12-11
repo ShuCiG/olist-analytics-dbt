@@ -30,6 +30,7 @@ Attacker: the analyst who receives the released tables, and anyone who gets the 
 | Learn a sensitive value from a group where everyone shares it | l-diversity | `test_a_group_of_distinct_people_but_one_sensitive_value_is_suppressed` |
 | Ask two queries that differ by one filter and subtract | the second is refused when any group differs from an earlier one by 1 to k-1 people | `test_second_query_with_one_more_filter_is_refused` |
 | Read a suppressed group back from a total | no totals are published | `test_release_has_no_totals_and_no_tokens` |
+| Group by, then ask the total and subtract the released groups (every pair differs by k or more) | a group minus the smaller groups released inside it must leave 0 or at least k people | `test_total_after_group_by_is_refused_though_every_pair_differs_by_k` |
 
 ## Out of scope
 
@@ -39,8 +40,12 @@ Attacker: the analyst who receives the released tables, and anyone who gets the 
 - **The two parties themselves.** The linkage salt is shared between them, so each can tokenise any identifier it
   guesses and test whether the other holds it (membership inference between the parties).
 - **Differential privacy.** Counts and means are exact. No noise, no privacy budget.
-- **Tracker attacks beyond pairs.** The guard compares each released group with each earlier one. Three or more
-  answers that combine into a small difference are not found. Averages over many queries are not limited.
+- **Tracker attacks beyond nested groups.** The guard refuses a pair of groups that differ by 1 to k-1 people,
+  and a group that, minus the smaller groups released inside it, leaves 1 to k-1 people (a total after a group by
+  with a suppressed group). Other linear combinations of overlapping answers are not searched; averages over many
+  queries are not limited.
+- **`suppressed_groups`** says that a group of the chosen columns exists with fewer than k people (or l values).
+  That is the membership bit every k-anonymous release with suppression gives away.
 - **The query log lives in the process.** A new `GuardedDataset` starts with an empty log; a service would need to
   persist it, and to tie it to the caller (an attacker with two identities can split the queries).
 - **Quasi-identifiers in the data.** k counts people in a group of the chosen columns; it does not look at which
