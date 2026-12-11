@@ -552,6 +552,14 @@ models:
       - dbt_expectations.expect_table_row_count_to_equal_other_table:
           arguments:
             compare_model: ref('stg_olist__orders')
+      # Singular tests on this table (revenue vs payments, FX and weather coverage)
+      # pass on no rows: an empty build would be green without this one.
+      - dbt_expectations.expect_table_row_count_to_be_between:
+          description: >-
+            The orders table is empty: the load brought no orders, so every report and
+            reconciliation built on it would show nothing while its checks pass.
+          arguments:
+            min_value: 1
       # Observability (Elementary, D38): each day of purchases against the days
       # before it. Warn only: an anomaly is a question for the business, not a bug.
       - elementary.volume_anomalies:
@@ -1416,6 +1424,14 @@ models:
       group: orders
       contract:
         enforced: true
+    data_tests:
+      # Column tests pass on no rows: an empty table must fail.
+      - dbt_expectations.expect_table_row_count_to_be_between:
+          description: >-
+            The delivery-vs-weather table is empty: no order reached it, so the weather
+            analysis would show nothing while its checks pass.
+          arguments:
+            min_value: 1
     columns:
       - name: order_id
         description: "{{ doc('order_id') }}"
@@ -1524,6 +1540,14 @@ models:
       group: orders
       contract:
         enforced: true
+    data_tests:
+      # assert_fx_covers_every_order passes on no rows: an empty table must fail.
+      - dbt_expectations.expect_table_row_count_to_be_between:
+          description: >-
+            The orders-in-USD table is empty: no order reached it, so USD figures would
+            show nothing while the exchange-rate checks pass.
+          arguments:
+            min_value: 1
     columns:
       - name: order_id
         description: "{{ doc('order_id') }}"
