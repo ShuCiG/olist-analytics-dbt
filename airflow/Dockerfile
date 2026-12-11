@@ -24,12 +24,15 @@ RUN pip install --no-cache-dir \
 # version and hashes as the edr venv. filelock below 4.3.0 (lock races, file tampering):
 # same version and hashes as uv.lock. Both kept in step by hand.
 # pip 26.3.1: the base image's pip 26.2.2 vendors urllib3 2.7.0 and msgpack 1.1.2 (#491).
-# dnspython 2.9.2 (via email-validator). litellm comes with the base image, nothing
-# requires or imports it: removed rather than pinned (#491).
+# virtualenv 21.17.3 (via Cosmos): older ones bundle pip 26.0.1 / 26.2.2 seed wheels, which
+# carry certifi 2026.1.4 (critical), urllib3 1.26.20 / 2.7.0, msgpack 1.1.2.
+# dnspython 2.9.2 (via email-validator). Removed rather than pinned (#491): litellm (base
+# image leftover, nothing requires or imports it) and ray (only the Google provider's
+# Ray operators use it, no DAG here does; its jar and vendored aiohttp carried 15+ highs).
 COPY --chown=airflow: airflow/security-requirements.txt /tmp/security-requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/security-requirements.txt \
-    && pip uninstall --yes litellm \
-    && python -c "import bs4, dns.version, filelock, pip; from soupsieve import select; print('bs4', bs4.__version__, 'filelock', filelock.__version__, 'pip', pip.__version__, 'dnspython', dns.version.version)" \
+    && pip uninstall --yes litellm ray \
+    && python -c "import bs4, dns.version, filelock, pip, virtualenv; from soupsieve import select; print('bs4', bs4.__version__, 'filelock', filelock.__version__, 'pip', pip.__version__, 'dnspython', dns.version.version, 'virtualenv', virtualenv.__version__)" \
     && rm /tmp/security-requirements.txt
 
 # Scheduler fix: a deferred task whose trigger fires within seconds is not failed by
