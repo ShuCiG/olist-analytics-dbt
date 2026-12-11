@@ -23,9 +23,16 @@ RUN pip install --no-cache-dir \
 # soupsieve below 4.0.0 (CVE-2026-126190, via beautifulsoup4 <- redshift_connector): same
 # version and hashes as the edr venv. filelock below 4.3.0 (lock races, file tampering):
 # same version and hashes as uv.lock. Both kept in step by hand.
+# pip 26.3.1: the base image's pip 26.2.2 vendors urllib3 2.7.0 and msgpack 1.1.2 (#491).
+# virtualenv 21.17.3 (via Cosmos): older ones bundle pip 26.0.1 / 26.2.2 seed wheels, which
+# carry certifi 2026.1.4 (critical), urllib3 1.26.20 / 2.7.0, msgpack 1.1.2.
+# dnspython 2.9.2 (via email-validator). Removed rather than pinned (#491): litellm (base
+# image leftover, nothing requires or imports it) and ray (only the Google provider's
+# Ray operators use it, no DAG here does; its jar and vendored aiohttp carried 15+ highs).
 COPY --chown=airflow: airflow/security-requirements.txt /tmp/security-requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/security-requirements.txt \
-    && python -c "import bs4, filelock; from soupsieve import select; print('bs4', bs4.__version__, 'filelock', filelock.__version__)" \
+    && pip uninstall --yes litellm ray \
+    && python -c "import bs4, dns.version, filelock, pip, virtualenv; from soupsieve import select; print('bs4', bs4.__version__, 'filelock', filelock.__version__, 'pip', pip.__version__, 'dnspython', dns.version.version, 'virtualenv', virtualenv.__version__)" \
     && rm /tmp/security-requirements.txt
 
 # Scheduler fix: a deferred task whose trigger fires within seconds is not failed by
@@ -34,8 +41,9 @@ RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/security-requi
 COPY --chown=airflow: airflow/patches/scheduler_resume.py /tmp/scheduler_resume.py
 RUN python /tmp/scheduler_resume.py && rm /tmp/scheduler_resume.py
 
-# Project side: dbt + dlt from the lock file (dev tools excluded), and MetricFlow for
-# the metric_drivers task (D110)
+# Project side: dbt + dlt from the lock file, and MetricFlow for the metric_drivers
+# task (D110). No other dependency group: pyspark/delta (tsql), streamlit, fastapi are
+# not used by the DAGs, and the pyspark jars carried critical CVEs (#491)
 ENV UV_PROJECT_ENVIRONMENT=/opt/project-venv \
     UV_PYTHON_DOWNLOADS=never \
     UV_LINK_MODE=copy
@@ -48,7 +56,7 @@ RUN mkdir -p /opt/project-venv /opt/edr-venv /opt/project /home/airflow/.cache/k
 USER airflow
 COPY --chown=airflow: pyproject.toml uv.lock /tmp/project/
 RUN cd /tmp/project \
-    && uv sync --frozen --no-dev --group metricflow --no-install-project --no-cache \
+    && uv sync --frozen --no-default-groups --group metricflow --no-install-project --no-cache \
     && rm -rf /tmp/project
 
 # Elementary's CLI (edr) for the report task: its own venv (it would downgrade
