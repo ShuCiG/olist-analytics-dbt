@@ -303,7 +303,7 @@ jobs:
 
   # T-SQL -> Spark parity (#357, D132): legacy procedures on SQL Server 2022 vs the PySpark/Delta
   # port, same raw data; the job fails when the faithful port deviates. The report is a
-  # step summary, an artifact and a PR comment. No cloud warehouse involved.
+  # step summary, an artifact and a PR comment (job tsql-parity-comment). No cloud warehouse involved.
   tsql-parity:
     name: T-SQL Spark parity
     if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
@@ -312,7 +312,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      pull-requests: write # the report as a PR comment
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -363,12 +362,30 @@ jobs:
           name: tsql-parity-report
           path: tsql_parity/report.md
 
-      - name: PR comment
-        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
+  # Posts the parity report as a PR comment. A job of its own, like pr-comments: the
+  # token that writes PR comments never meets PR code (no checkout, the body is the
+  # report tsql-parity uploaded). Fork PRs get a read-only token, Dependabot no comment.
+  tsql-parity-comment:
+    name: T-SQL parity PR comment
+    if: ${{ !cancelled() && needs.tsql-parity.result != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    needs: tsql-parity
+    permissions:
+      actions: read  # download the report of this run
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Post the report
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file tsql_parity/report.md
+          PR: ${{ github.event.number }}
+        run: |
+          if ! gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name tsql-parity-report; then
+            echo "::warning::No parity report in this run: see job 'T-SQL Spark parity'"
+            exit 0
+          fi
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file report.md
 
   # Trino + Hive Metastore over Delta tables (#363, D136): Spark writes the tables, Trino reads them;
   # the paid total equals the dump's, requests need a signed token, and the analyst role is denied, masked or filtered.
@@ -1403,7 +1420,7 @@ jobs:
   # Dependabot PRs: they get no Actions secrets (the PR shows the failure).
   notify-failure:
     name: Email on failure
-    needs: [changes, sqlfluff-lint, pyright, ruff, python-tests, terraform, dbt-project-evaluator, airflow-dags, fault-injection, tsql-parity, trino-lakehouse, dbt-build, dbt-build-bigquery, gdpr-deletion-bigquery, pr-comments, deploy-prod, notify-schema, notify-slo, deploy-docs, publish-airflow-image]
+    needs: [changes, sqlfluff-lint, pyright, ruff, python-tests, terraform, dbt-project-evaluator, airflow-dags, fault-injection, tsql-parity, tsql-parity-comment, trino-lakehouse, dbt-build, dbt-build-bigquery, gdpr-deletion-bigquery, pr-comments, deploy-prod, notify-schema, notify-slo, deploy-docs, publish-airflow-image]
     if: failure() && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
