@@ -1533,3 +1533,9 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - Setup: bucket, IAM role (read and write on that bucket only, plus `AWSGlueServiceRole`), budget and job were created with the AWS CLI. Terraform stays GCP-only here: one job, removed after use.
 - Measured: two runs, 96 s and 65 s, 112,650 input rows = 112,650 output rows + 0 quarantined + 0 duplicates in both; 26 month partitions; the second run replaced the files and did not add rows.
 - Small files: those two runs left 94 files (9.9 MB, median 110 KB), one per task and month. `repartition("ship_month")` before the write was added afterwards. Third run (2026-12-13, 105 s): 26 files, one per month, 7.8 MB, same row count and sum of price.
+
+## D169 · 2026-12-13 · A Lambda starts the Glue job on a new file (#521)
+- What: `aws/lambda_start_job.py`, triggered by S3 on `raw/order_items/*.csv`, calls `glue:StartJobRun` with `--input_path` set to the new file and returns. Its role may only write logs and start that one job. Tests stub the Glue client (`tests/test_aws_lambda.py`); `boto3` is a declared dev dependency.
+- The new file, not the whole prefix, is the input: two versions of an export in the prefix would be merged by the job's deduplication, which picks by `shipping_limit_date`, not by file age. The price: a partial file replaces the months it touches.
+- Errors are not caught, so the asynchronous invocation retries. Measured with two uploads in a row: one run started at once, the other event failed with `ConcurrentRunsExceededException` at 0 and 1 minute and started on the third attempt, 3 minutes after the upload, only because the first run took 93 s. A longer run would lose the event.
+- Not done (one small job, removed after use): an SQS queue between S3 and the function, Glue job run queuing, a dead-letter queue or failure destination.
