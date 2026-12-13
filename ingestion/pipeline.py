@@ -29,7 +29,9 @@ Simulated arrival in monthly chunks (the Kaggle export is a static 2016-2018 dum
   while the destination's raw orders end in the same month: a new, deleted or
   replaced DuckDB file (or a dropped dataset) resets it from the destination.
 - Reference tables (customers, products, sellers, geolocation) are full snapshots,
-  `replace` on every run.
+  `replace` on every run. A file that is empty, or has more than 10 % fewer rows than
+  raw holds, stops the load before anything is written (a cut-off export; #478); a
+  source that really shrank needs one `--full-refresh`.
 - Brazilian national holidays (REST, ingestion/holidays_feed.py, #348): one table
   `holidays`, `merge` on the date, loaded for the years raw lacks (2016 to next year).
   A normal run makes no request. The feed is fetched and checked in full before the first
@@ -161,6 +163,9 @@ REFERENCE_TABLES = {
     "products": "olist_products_dataset.csv",
     "sellers": "olist_sellers_dataset.csv",
 }
+
+# A reference file under this share of the rows raw holds is taken for a cut-off one (#478)
+REFERENCE_FLOOR = 0.9
 
 # Order tables: dlt table name -> (source file, primary key). `orders` is the driver.
 ORDER_TABLES = {
@@ -517,6 +522,20 @@ def suppress_people(customers: pa.Table, people: frozenset[str]) -> tuple[pa.Tab
     return customers.filter(~requested), customers.filter(requested)["customer_id"].combine_chunks()
 
 
+def reference_row_counts(pipeline: dlt.Pipeline) -> dict[str, int]:
+    """Rows of each reference table raw holds; a table it lacks is left out."""
+    counts: dict[str, int] = {}
+    for table in REFERENCE_TABLES:
+        try:
+            with pipeline.sql_client() as client:
+                rows = client.execute_sql(f"select count(*) from {client.make_qualified_table_name(table)}")
+        except DatabaseUndefinedRelation:
+            continue
+        assert rows, f"no result from the {table} row count"
+        counts[table] = rows[0][0]
+    return counts
+
+
 @dlt.source(name="olist")
 def olist_source(
     dump: SourceDump,
@@ -524,15 +543,20 @@ def olist_source(
     next_only: bool = False,
     partitioned: bool = False,
     deleted_people: frozenset[str] = frozenset(),
+    raw_rows: dict[str, int] | None = None,
 ):
     """The dump as dlt resources, without the people of `deleted_people` (D105).
 
     A deletion request removes a person from raw once (dbt's `apply_deletion_requests`);
     every load after that must leave them out too, or the next `replace` of customers and
     the next order month would bring them back.
+
+    `raw_rows` = rows of the reference tables raw holds now (`reference_row_counts`):
+    a file far below that is refused. None: no floor (a full refresh).
     """
     loaded_at = datetime.now(UTC)
-    customers, deleted_customer_ids = suppress_people(dump.table("customers"), deleted_people)
+    all_customers = dump.table("customers")
+    customers, deleted_customer_ids = suppress_people(all_customers, deleted_people)
     if deleted_people:
         log.info(
             f"Deletion requests: {len(deleted_people)} people, "
@@ -541,10 +565,19 @@ def olist_source(
 
     for table_name, file_name in REFERENCE_TABLES.items():
         table = customers if table_name == "customers" else dump.table(table_name)
+        # The floor counts the file's rows: erased people are not a shorter file
+        file_rows = all_customers.num_rows if table_name == "customers" else table.num_rows
         # `replace`: an empty file would wipe the table, and the sellers snapshot would
         # close every seller's history (hard_deletes: new_record)
         if not table.num_rows:
             raise ValueError(f"{file_name} has no rows: refusing to replace {table_name}")
+        loaded_rows = (raw_rows or {}).get(table_name, 0)
+        if file_rows < REFERENCE_FLOOR * loaded_rows:
+            raise ValueError(
+                f"{file_name} has {file_rows} rows, raw {table_name} has {loaded_rows}: more than "
+                f"{1 - REFERENCE_FLOOR:.0%} fewer, refusing to replace it (a cut-off file?). If the "
+                "source really shrank, run once with --full-refresh (Airflow: param full_refresh)"
+            )
         yield dlt.resource(
             [with_loaded_at(table, loaded_at)],
             name=table_name,
@@ -1207,6 +1240,7 @@ def run() -> None:
             next_only=args.next,
             partitioned=args.destination == "bigquery",
             deleted_people=read_deletion_requests(pipeline, args.destination),
+            raw_rows=None if args.full_refresh else reference_row_counts(pipeline),
         )
         load_info = pipeline.run(source, refresh="drop_sources") if args.full_refresh else pipeline.run(source)
         log.info("load_info", info=str(load_info))
