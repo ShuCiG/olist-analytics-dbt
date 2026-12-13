@@ -1539,3 +1539,9 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - The new file, not the whole prefix, is the input: two versions of an export in the prefix would be merged by the job's deduplication, which picks by `shipping_limit_date`, not by file age. The price: a partial file replaces the months it touches.
 - Errors are not caught, so the asynchronous invocation retries. Measured with two uploads in a row: one run started at once, the other event failed with `ConcurrentRunsExceededException` at 0 and 1 minute and started on the third attempt, 3 minutes after the upload, only because the first run took 93 s. A longer run would lose the event.
 - Not done (one small job, removed after use): an SQS queue between S3 and the function, Glue job run queuing, a dead-letter queue or failure destination.
+
+## D170 · 2026-12-13 · A hole in the exchange rates fails instead of being carried over (#479)
+- Problem: the feed refused only an empty answer (in 7+ days), so a PTAX answer missing weeks was loaded. `fct_fx_rates_daily` carries the last rate forward without a limit, and no test bounded it: the USD figures of the missing weeks used an old rate, with a green build.
+- Change, two places. `fx_feed.check_rows` refuses an answer with more than 5 days in a row without a rate, at the head, middle or tail of the asked range; the fallback source is then asked, and if it fails too the run stops before any write. `assert_fx_carry_forward_is_bounded` (severity error) fails when a day uses a rate more than 5 days old, which covers rows already in raw.
+- Limit: the longest run without a rate in 2016-08..2026-12 was 4 days in both sources (Carnival, Easter); raw on DuckDB and BigQuery also has 4 at most. A new holiday rule that closes banks for 6 days would stop the ingest until the limit is raised.
+- Not chosen: a business-day coverage count, which needs a calendar of Brazilian bank holidays (the loaded holidays are not the same list).
