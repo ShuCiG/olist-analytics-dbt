@@ -346,6 +346,32 @@ def test_empty_reference_file_stops_the_load(run, dump: Path) -> None:
         run()
 
 
+def test_cut_off_reference_file_stops_the_load(run, dump: Path) -> None:
+    """#478: a partial file would replace raw and close the missing sellers' history."""
+    sellers = dump / pipeline.REFERENCE_TABLES["sellers"]
+
+    def write_sellers(rows: int) -> None:
+        write_csv(sellers, ["id", "zip_code_prefix"], [(f"r{i}", "01001") for i in range(rows)])
+
+    write_sellers(20)
+    run("--until", "2016-09")
+    write_sellers(17)
+    with pytest.raises(ValueError, match="17 rows, raw sellers has 20"):
+        run("--next")
+    assert raw_count(run.db, "sellers") == 20
+    assert raw_count(run.db, "orders") == 2
+    write_sellers(18)  # 10 % fewer is still a source change, not a cut-off file
+    assert run("--next")["last_order_at"][:7] == "2016-10"
+    assert raw_count(run.db, "sellers") == 18
+
+
+def test_full_refresh_loads_a_smaller_reference_file(run, dump: Path) -> None:
+    run("--until", "2016-09")
+    write_csv(dump / pipeline.REFERENCE_TABLES["sellers"], ["id", "zip_code_prefix"], [("r1", "01001")])
+    run("--full-refresh")
+    assert raw_count(run.db, "sellers") == 1
+
+
 def raw_columns(db: Path, table: str) -> list[str]:
     with duckdb.connect(str(db), read_only=True) as con:
         rows = con.execute(
@@ -365,7 +391,7 @@ def test_new_source_column_lands_in_raw_and_is_reported(run, dump: Path) -> None
         ["order_id", "order_purchase_timestamp", "order_status", "order_channel"],
         [(order_id, ts, "delivered", "") for order_id, ts in ORDERS],
     )
-    write_csv(dump / pipeline.REFERENCE_TABLES["sellers"], ["id", "zip_code_prefix", "seller_tier"], [("r1", "01001", "gold")])
+    write_csv(dump / pipeline.REFERENCE_TABLES["sellers"], ["id", "zip_code_prefix", "seller_tier"], [("r1", "01001", "gold"), ("r2", "99990", "")])
     status = run("--next")
     assert status["new_columns"] == {"orders": ["order_channel"], "sellers": ["seller_tier"]}
     assert "order_channel" in raw_columns(run.db, "orders")
