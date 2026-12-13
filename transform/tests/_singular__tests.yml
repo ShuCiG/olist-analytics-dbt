@@ -37,6 +37,14 @@ data_tests:
     config:
       meta: {alert_unit: days}
 
+  - name: assert_fx_carry_forward_is_bounded
+    description: >-
+      Calendar days converted to USD at a rate more than 5 days old. Banks are closed 4 days
+      in a row at most, so the exchange rates have a hole and the USD figures of these days are
+      wrong. A normal run asks only for the last 7 days again: reload the rates (full refresh).
+    config:
+      meta: {alert_unit: days, decision: D170}
+
   - name: assert_haversine_known_distances
     description: >-
       City pairs whose distance from the haversine_km macro is more than 0.5 km off a value

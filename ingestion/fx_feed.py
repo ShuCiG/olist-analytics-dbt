@@ -16,7 +16,8 @@ No Airflow or dlt imports: `ingestion/pipeline.py` loads what this returns.
 
 import re
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 import requests
 
@@ -40,8 +41,9 @@ PTAX_MAX_ROWS = 10000  # $top; ten years are ~2,500 business days
 # broken answer (a swapped pair, a rate in cents), not a market move
 RATE_RANGE = (1.5, 10.0)
 DATE_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}")
-# A range of at least this many days has a business day in it: an empty answer is a failed feed
-MIN_DAYS_FOR_ROWS = 7
+# Most days in a row an answer may have no rate: Carnival and Easter leave 4 (2016-2026, both sources).
+# A longer hole is a partial answer, which dbt would hide by carrying the last rate forward (#479)
+MAX_MISSING_DAYS = 5
 
 
 class FxError(RuntimeError):
@@ -64,8 +66,12 @@ def check_rows(rows: list[tuple[str, float]], start: date, end: date) -> list[di
         if day in by_date and abs(by_date[day] - rate) > 1e-9:
             raise FxError(f"{day}: two different rates ({by_date[day]} and {rate})")
         by_date[day] = rate
-    if not by_date and (end - start).days + 1 >= MIN_DAYS_FOR_ROWS:
-        raise FxError(f"no rates for {start}..{end}")
+    # The days before `start` and after `end` stand in as neighbours: a cut-off head or tail counts too
+    days = [start - timedelta(days=1), *map(date.fromisoformat, sorted(by_date)), end + timedelta(days=1)]
+    for before, after in pairwise(days):
+        missing = (after - before).days - 1
+        if missing > MAX_MISSING_DAYS:
+            raise FxError(f"no rates for {before + timedelta(days=1)}..{after - timedelta(days=1)} ({missing} days)")
     return [{"rate_date": day, "brl_per_usd": f"{by_date[day]:.6f}"} for day in sorted(by_date)]
 
 

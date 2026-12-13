@@ -88,6 +88,33 @@ def test_empty_answer_is_fine_for_a_weekend_and_a_failure_for_a_week() -> None:
         feed.check_rows([], date(2018, 7, 2), date(2018, 7, 8))
 
 
+@pytest.mark.parametrize(
+    ("published", "hole"),
+    [
+        ([2, 3, 10, 11, 12, 13], "2018-07-04..2018-07-09"),  # middle
+        ([8, 9, 10, 11, 12, 13], "2018-07-02..2018-07-07"),  # head
+        ([2, 3, 4, 5, 6, 7], "2018-07-08..2018-07-13"),  # tail
+    ],
+)
+def test_partial_answer_with_a_long_hole_fails(published: list[int], hole: str) -> None:
+    rows = [(f"2018-07-{day:02d}", 3.8) for day in published]
+    with pytest.raises(feed.FxError, match=hole):
+        feed.check_rows(rows, date(2018, 7, 2), date(2018, 7, 13))
+
+
+def test_five_days_without_a_rate_pass() -> None:
+    rows = feed.check_rows([("2018-07-02", 3.8), ("2018-07-08", 3.8)], date(2018, 7, 2), date(2018, 7, 13))
+    assert len(rows) == 2
+
+
+def test_partial_primary_answer_uses_the_fallback() -> None:
+    session = FakeSession(
+        ptax(("2018-07-02", 3.8, 3.82)), frankfurter(**{"2018_07_02": 3.79, "2018_07_06": 3.8})
+    )
+    rows = feed.fetch_range(date(2018, 7, 2), date(2018, 7, 10), session)  # type: ignore[arg-type]
+    assert [r["source"] for r in rows] == ["frankfurter", "frankfurter"]
+
+
 def test_fallback_when_the_primary_is_down_tags_the_source() -> None:
     session = FakeSession(requests.ConnectionError("down"), frankfurter(**{"2018_07_02": 3.79}))
     assert fetch(session) == [{"rate_date": "2018-07-02", "brl_per_usd": "3.790000", "source": "frankfurter"}]
