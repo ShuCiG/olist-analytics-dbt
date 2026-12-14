@@ -167,6 +167,15 @@ afterwards registers them from the host, `TRINO_URL=http://host.docker.internal:
 `trino_lakehouse/etc/rules.json`; try them with `docker exec trino_lakehouse-trino-1 trino --user analyst --execute "..."`.
 Detail: `trino_lakehouse/README.md`.
 
+## Iceberg spike: Spark, Trino and ClickHouse on one table
+
+```bash
+uv run python -m iceberg_lakehouse.spike --csv-dir "$OLIST_CSV_DIR"   # ~10 min, Docker with ~5 GB free, not in CI
+```
+
+It starts Apache Polaris and an S3 store, runs the operation matrix and writes `iceberg_lakehouse/results.json`.
+Detail and results: `iceberg_lakehouse/README.md`.
+
 ## Privacy demo
 
 ```bash

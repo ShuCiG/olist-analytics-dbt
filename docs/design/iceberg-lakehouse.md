@@ -2,7 +2,9 @@
 
 A design exercise (#522). One copy of the data in object storage, in Apache Iceberg, used by Spark, Trino and
 ClickHouse. The repository today runs Trino over Delta tables (D136); this document covers the table format choice and
-what changes when three engines share the files. Nothing here is deployed; a hands-on check is #526.
+what changes when three engines share the files. Nothing here is deployed; a local hands-on check with Spark, Trino and
+ClickHouse is in [`iceberg_lakehouse/`](../../iceberg_lakehouse/README.md) (#526), and its findings are marked "spike"
+below.
 
 Engine facts were read from the documentation in December 2026 (Iceberg 1.12, Trino 484, ClickHouse). Engine support
 changes quickly: check the version before relying on a line of the tables below.
@@ -156,8 +158,10 @@ enforces only its own rules. So the control is layered:
 Consequences: analysts get Trino and ClickHouse, not a free Spark session on restricted data; service identities are per
 engine and per job; reads are audited at the catalog (who loaded which table) and in each engine (which query).
 
-**Open point to verify in the spike:** whether each engine uses vended credentials with the chosen catalog and storage.
-An engine that needs static keys must get keys limited to the namespaces it may read, which weakens layer 1.
+**Spike:** Spark 3.5, Trino 470 and ClickHouse 26.3 all read through credentials vended by Polaris, with no static key
+in any engine; a principal with read-only grants got read-only keys (its insert was refused by the store), and keys vended
+for one table could not read a file of another. An engine that
+needs static keys must get keys limited to the namespaces it may read, which weakens layer 1.
 
 ## Maintenance
 
@@ -165,8 +169,8 @@ Run by the platform, not by table owners, as scheduled Spark jobs driven by a pe
 
 | Job | Procedure | Setting here | Note |
 |---|---|---|---|
-| Compact data files | `rewrite_data_files` | hourly for streaming, daily otherwise; 512 MB target | pick tables by small-file count |
-| Merge delete files | `rewrite_position_delete_files`, then data rewrite | daily for CDC tables | |
+| Compact data files | `rewrite_data_files` | hourly for streaming, daily otherwise; 512 MB target | pick tables by small-file count; after a partition change it rewrites into the new spec (spike: 26 files became 175) |
+| Merge delete files | data rewrite with `remove-dangling-deletes` | daily for CDC tables | spike: a plain rewrite left all 21 delete files in the metadata |
 | Rewrite manifests | `rewrite_manifests` | weekly, or when planning time grows | |
 | Expire snapshots | `expire_snapshots` | keep 7 days | this is what really removes deleted rows' files |
 | Remove orphan files | `remove_orphan_files` | older than 7 days, weekly | a threshold shorter than the longest write deletes files of a job still running |
@@ -182,7 +186,7 @@ snapshots, remove orphans. 7 days of retention plus a daily run fits the 30-day 
 | Read, partition pruning | yes | yes | yes |
 | Append | yes | yes | yes (behind settings, not used here) |
 | Delete, update, merge | yes | yes (v2) | delete and update on Parquet, beta path, not used here |
-| Schema and partition evolution | yes | yes | reads evolved tables |
+| Schema and partition evolution | yes | yes | reads evolved tables; spike: 26.3 fails `count(new_column)` on old files unless `optimize_functions_to_subcolumns = 0` |
 | Time travel | yes | yes | yes |
 | Maintenance | all procedures | `optimize`, `expire_snapshots`, `remove_orphan_files`, `optimize_manifests` | manifest compaction only, experimental |
 | REST catalog | yes | yes | `DataLakeCatalog` database; needs a setting before 26.12 |

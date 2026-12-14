@@ -1564,3 +1564,19 @@ separate tables).
 
 **Rejected:** design notes inside DECISIONS.md (a log of choices made, not of exercises); building the platform to
 prove the design (a small spike per risky claim is enough, #526).
+
+## D173 · 2026-12-14 · Iceberg spike: Polaris, one table, three engines, run by hand (#526)
+
+**Context:** the lakehouse design (D172, `docs/design/iceberg-lakehouse.md`) rests on claims about engine support that
+documentation alone does not settle.
+
+**Decision:** `iceberg_lakehouse/` runs an operation matrix on Docker Compose: Apache Polaris as REST catalog, RustFS as
+the S3 store, Spark writing, Trino and ClickHouse reading, with vended credentials only. Results are committed in
+`results.json` and fed back into the design. Versions: Trino 470 and ClickHouse 26.3, because newer images do not run on
+the maintainer's CPU. Not a CI job: it checks a design once, ~10 minutes and several GB of images.
+
+**Rejected:** the Iceberg REST test fixture (no principals or credential vending, the two claims worth checking); Hive
+Metastore as catalog (not the design's choice); MinIO (no longer publishes community images).
+
+**Found:** a plain compaction leaves dangling delete files; after a partition change it rewrites into the new spec;
+ClickHouse 26.3 fails `count()` of an added column on older files unless a subcolumn optimisation is off.

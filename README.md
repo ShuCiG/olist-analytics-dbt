@@ -893,6 +893,7 @@ More — month-by-month loads, the SCD2 demo, data contract and metric queries, 
 ├── privacy/                     # salted HMAC tokenisation, matching across two parties, k-anonymity / l-diversity, differencing guard, attack tests
 ├── tsql_parity/                 # legacy T-SQL procedures on SQL Server vs the PySpark/Delta port: parity report, 8 semantic differences
 ├── trino_lakehouse/             # Trino + Hive Metastore over Delta tables, column-level access rules, metric parity test
+├── iceberg_lakehouse/           # one Iceberg table through a REST catalog (Polaris) read by Spark, Trino and ClickHouse: what each does
 ├── scale_test/                  # cost guard of the BigQuery scale test: dry-run bytes of a dbt layer before it runs (D118)
 ├── spark_bench/                 # Spark tuning measured on skewed order items: salting, broadcast, AQE, repartition vs coalesce, with negative results
 ├── metrics_mcp/                 # MCP server over the semantic layer (no SQL tool), accuracy evaluation
@@ -903,7 +904,7 @@ More — month-by-month loads, the SCD2 demo, data contract and metric queries, 
 ├── .github/                     # workflows: ci-cd.yml (CI on PRs, CD on merge), databricks.yml (weekly), drift.yml (daily);
 │                                #   cleanup.yml (weekly), spark-ivy-cache.yml, snowflake.yml (manual since the trial, D139); scripts/ (PR comments, alert emails, IAM and key checks), issue forms, PR template
 ├── .claude/                     # Claude Code agents + /audit skill: security review by four agents (D39)
-└── docs/                        # DECISIONS.md (decision log), RUNNING.md, screenshots
+└── docs/                        # DECISIONS.md (decision log), RUNNING.md, design/ (lakehouse, orchestrator, data quality, on-prem), screenshots
 ```
 
 License: [MIT](LICENSE).

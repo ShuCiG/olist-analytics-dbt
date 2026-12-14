@@ -1,0 +1,279 @@
+{
+  "load": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "112650",
+        "13591643.70"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "112650",
+        "13591643.70"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "112650",
+        "13591643.7"
+      ],
+      "same": true
+    },
+    "csv": [
+      "112650",
+      "13591643.70"
+    ],
+    "files": 26
+  },
+  "add column": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "112650",
+        "13591643.70"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "112650",
+        "13591643.70"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "112650",
+        "13591643.7"
+      ],
+      "same": true
+    }
+  },
+  "add column: new column visible": {
+    "trino": {
+      "ok": true,
+      "value": 0
+    },
+    "clickhouse": {
+      "ok": false,
+      "error": "Code: 10. DB::Exception: Not found column or subcolumn discount.null in block. There are only columns: order_id, order_item_id, product_id, seller_id, shipping_limit_date, price, freight_value, discount: While executing ReadFromObjectStorage. (NOT_FOUND_COLUMN_IN_BLOCK) (version 26.3.77.6 (official build))"
+    },
+    "clickhouse without subcolumn optimisation": {
+      "ok": true,
+      "value": "0"
+    }
+  },
+  "partition evolution": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "113650",
+        "13705486.79"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "113650",
+        "13705486.79"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "113650",
+        "13705486.79"
+      ],
+      "same": true
+    }
+  },
+  "delete (merge-on-read)": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "delete_files": 21
+  },
+  "time travel to the load": {
+    "trino": {
+      "ok": true,
+      "value": 112650
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": "112650"
+    }
+  },
+  "compaction": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "delete_files": 21,
+    "data_files": 175
+  },
+  "remove dangling deletes": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "delete_files": 0,
+    "data_files": 175
+  },
+  "expire snapshots": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "113227",
+        "13659790.88"
+      ],
+      "same": true
+    },
+    "snapshots_left": 1
+  },
+  "time travel to an expired snapshot": {
+    "trino": {
+      "ok": false,
+      "error": "Iceberg snapshot ID does not exists: 2243474666196549917"
+    },
+    "clickhouse": {
+      "ok": false,
+      "error": "Code: 743. DB::Exception: No snapshot found for id `2243474666196549917`. (ICEBERG_SPECIFICATION_VIOLATION) (version 26.3.77.6 (official build))"
+    }
+  },
+  "delete by Trino": {
+    "ok": true,
+    "value": [
+      [
+        442
+      ]
+    ]
+  },
+  "read after the Trino delete": {
+    "spark": {
+      "ok": true,
+      "value": [
+        "112785",
+        "13609473.28"
+      ]
+    },
+    "trino": {
+      "ok": true,
+      "value": [
+        "112785",
+        "13609473.28"
+      ],
+      "same": true
+    },
+    "clickhouse": {
+      "ok": true,
+      "value": [
+        "112785",
+        "13609473.28"
+      ],
+      "same": true
+    }
+  },
+  "write by ClickHouse (read-only principal)": {
+    "ok": false,
+    "error": "Code: 499. DB::Exception: Message: Access Denied, bucket lake, key /sales/order_items/data/data-2994af3a-fa0d-4f8a-9c13-f0129b197ebb.parquet, object size 2233: While executing WaitForAsyncInsert. (S3_ERROR) (version 26.3.77.6 (official build))"
+  },
+  "restricted namespace": {
+    "trino": {
+      "ok": true,
+      "value": 99441
+    },
+    "clickhouse": {
+      "ok": false,
+      "error": "Code: 60. DB::Exception: Unknown table expression identifier 'lake.restricted.order_customers' in scope SELECT count() FROM lake.`restricted.order_customers`. (UNKNOWN_TABLE) (version 26.3.77.6 (official build))"
+    }
+  },
+  "vended keys of one table against the store": {
+    "sales/order_items": {
+      "ok": true,
+      "value": true
+    },
+    "restricted/order_customers": {
+      "ok": false,
+      "error": "fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden"
+    }
+  }
+}
