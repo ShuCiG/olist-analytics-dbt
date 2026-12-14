@@ -1,7 +1,8 @@
 # Design: the core of an ETL orchestrator
 
-A design exercise (#523): not a set of pipelines, but the thing that runs them, the part Airflow is inside. The
-repository uses Airflow 3 with Cosmos; nothing here is built.
+A design exercise (#523): an orchestrator designed from scratch, the thing that runs pipelines, not the pipelines.
+It is not a description of Airflow, although Airflow is a system of the same kind and much of the result looks like it;
+the last section compares the two. The repository uses Airflow 3 with Cosmos; nothing here is built.
 
 ## Requirements
 
@@ -170,10 +171,24 @@ pools and service identities per team, secrets resolved at run time by the worke
 
 ## Compared with Airflow
 
-Airflow has the same skeleton: a metadata database as the source of truth, several active schedulers using row locks,
-a separate DAG processor, and since version 3 a task execution API between workers and the database. What this design
-makes stricter: leases with fencing by attempt as the only way to report, a unique run key per interval, and quotas
-per team as a first-class object.
+The first question to such a design is why not use Airflow. Checked against Airflow 3.4.0, most of the skeleton is the
+same:
+
+| This design | Airflow 3.4 |
+|---|---|
+| metadata database as the source of truth | the same |
+| several active schedulers, `skip locked` | the same |
+| one run per workflow and interval (unique key) | unique `(dag_id, logical_date)` |
+| parser apart from the scheduler | DAG processor |
+| workers report through a task API, not the database | task execution API |
+| lease, heartbeat, fencing by attempt | heartbeat timeout; each try gets a new task instance id, a heartbeat is checked against host and pid |
+
+What differs is mostly emphasis: here a team is a first-class object with quotas and fair share from the start, while
+Airflow has pools and a multi-team mode that is off by default (since 3.2); and the outbox for side effects of a state
+change is part of the core.
+
+So the honest answer is: use Airflow. Writing an own core is justified only by a need it cannot meet, such as strict
+isolation of many teams on one installation or a load beyond one metadata database.
 
 ## Sources
 
