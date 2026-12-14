@@ -1,0 +1,95 @@
+# Iceberg spike (#526): one table in an S3-compatible store, one REST catalog (Apache Polaris), three engines.
+# Driven by spike.py, which starts the services in two steps: the engines need the principals it creates.
+#   uv run python -m iceberg_lakehouse.spike --csv-dir <folder with the Olist CSVs>
+# Passwords here are throwaway values of a local demo; every port is bound to 127.0.0.1.
+# Trino 470 and ClickHouse 26.3 on purpose: newer images need a newer CPU than the maintainer's (D136);
+# ClickHouse 26.9 stops with "Illegal instruction" there.
+name: iceberg-spike
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.0-alpha.81
+    environment:
+      RUSTFS_ACCESS_KEY: polaris_root
+      RUSTFS_SECRET_KEY: polaris_pass
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+    mem_limit: 512m
+  bucket-setup:
+    image: amazon/aws-cli:2.42.6
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_REGION: us-west-2
+    entrypoint: ["sh", "-c", "aws s3 mb s3://lake || aws s3 ls s3://lake"]
+  polaris:
+    image: apache/polaris:1.9.1
+    depends_on:
+      bucket-setup:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8181:8181"
+    environment:
+      AWS_REGION: us-west-2
+      AWS_ACCESS_KEY_ID: polaris_root
+      AWS_SECRET_ACCESS_KEY: polaris_pass
+      POLARIS_BOOTSTRAP_CREDENTIALS: POLARIS,root,s3cr3t
+      polaris.realm-context.realms: POLARIS
+      quarkus.otel.sdk.disabled: "true"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8182/q/health"]
+      interval: 3s
+      timeout: 10s
+      retries: 100
+      start_period: 60s
+    mem_limit: 768m
+  trino:
+    image: trinodb/trino:470
+    profiles: [engines]
+    env_file: secrets/engines.env
+    ports:
+      - "127.0.0.1:8095:8080"
+    volumes:
+      - ./etc/catalog:/etc/trino/catalog:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false'"]
+      interval: 5s
+      timeout: 5s
+      retries: 80
+    mem_limit: 2g
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.3
+    profiles: [engines]
+    ports:
+      - "127.0.0.1:8124:8123"
+    environment:
+      CLICKHOUSE_USER: spike
+      CLICKHOUSE_PASSWORD: spike
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "spike", "--password", "spike", "-q", "select 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    mem_limit: 1536m
+  spark:
+    image: apache/spark:3.5.10-java17
+    profiles: [spark]
+    user: root
+    env_file: secrets/engines.env
+    environment:
+      AWS_REGION: us-west-2
+    volumes:
+      - ./spark_step.py:/spike/spark_step.py:ro
+      - ${OLIST_CSV_DIR:-./data}:/data:ro
+      - ivy:/ivy
+    mem_limit: 2g
+volumes:
+  ivy:

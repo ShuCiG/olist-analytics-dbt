@@ -66,7 +66,7 @@ pythonpath = ["."]  # tests import the repo's packages: ingestion, alerting, lin
 
 # Pylance in VS Code reads the same section, so editor and CI agree
 [tool.pyright]
-include = ["ingestion", "api", "privacy", "tsql_parity", "trino_lakehouse", "spark_bench", "dashboard", "alerting", "observability", "lineage", "metrics_mcp", "tests", "fault_injection", "data-product", ".github/scripts", ".claude/skills/audit", "airflow/reset_dbt_cache.py", "airflow/patches"]
+include = ["ingestion", "api", "privacy", "tsql_parity", "trino_lakehouse", "iceberg_lakehouse", "spark_bench", "dashboard", "alerting", "observability", "lineage", "metrics_mcp", "tests", "fault_injection", "data-product", ".github/scripts", ".claude/skills/audit", "airflow/reset_dbt_cache.py", "airflow/patches"]
 pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"
