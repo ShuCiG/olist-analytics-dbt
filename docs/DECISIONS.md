@@ -1550,3 +1550,17 @@ Question: the DAGs ran, but what happens when new data arrives? Olist never gets
 - Problem: the loader refused an empty reference file only. A cut-off one replaced `raw.sellers` / `customers` / `products` / `geolocation`, and `snap_sellers` (`hard_deletes: new_record`) wrote a deletion record for every missing seller.
 - Change: before the load, the rows of each file are compared with the rows raw holds. More than 10 % fewer stops the run before anything is written. The count of customers is taken before erased people are left out (D105), so erasure can't trip it. A first load has nothing to compare with; `--full-refresh` skips the check, the way out when a source really shrank.
 - Limit: a file cut by less than 10 % still loads, and so does one cut before the first load. Not chosen: a tighter floor (the generated months, D112, and a scaled dump already move the counts) or a checksum of the input (#471 is the separate item on pinning the dataset).
+
+## D172 · 2026-12-14 · Design documents for platform topics in docs/design (#522)
+
+**Context:** some topics (a lakehouse with several engines, an orchestrator core, data quality as a product, on-prem
+deployment) are design questions that the repository's code does not answer and would be too large to build.
+
+**Decision:** one document per topic in `docs/design/`, 2-3 pages with the same shape: requirements and non-goals,
+assumed numbers, a diagram, two deep dives, failure modes, rejected alternatives. Each says what is not deployed.
+Engine support that changes quickly is dated and linked to the documentation it was read from. First:
+`docs/design/iceberg-lakehouse.md` (Iceberg v2, a REST catalog, one writing engine per table, restricted columns in
+separate tables).
+
+**Rejected:** design notes inside DECISIONS.md (a log of choices made, not of exercises); building the platform to
+prove the design (a small spike per risky claim is enough, #526).
