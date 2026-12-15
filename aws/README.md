@@ -11,7 +11,7 @@ upload -> S3 event -> Lambda -> glue:StartJobRun(--input_path=<the new file>)
 s3://<bucket>/raw/order_items/   input CSV
 s3://<bucket>/scripts/           the job script
 s3://<bucket>/curated/order_items/ship_month=YYYY-MM/
-s3://<bucket>/curated/quarantine/    rows with a null key or date, or price <= 0
+s3://<bucket>/curated/quarantine/run_id=<Glue run id>/   rows with a null key or date, or price <= 0, one prefix per run
 ```
 
 | Resource (eu-central-1, created with the AWS CLI) | Name |
