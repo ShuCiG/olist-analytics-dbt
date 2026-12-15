@@ -4,6 +4,8 @@ Job parameters:
     --input_path  s3://<bucket>/raw/order_items/
     --output_path s3://<bucket>/curated
 
+Rejected rows go to <output_path>/quarantine/run_id=<JOB_RUN_ID>/, one prefix per run.
+
 The transformation is plain PySpark; only main() needs Glue (`awsglue` exists only inside Glue).
 """
 
@@ -62,6 +64,8 @@ def main() -> None:
     from awsglue.utils import getResolvedOptions  # pyright: ignore[reportMissingImports]
 
     args = getResolvedOptions(sys.argv, ["JOB_NAME", "input_path", "output_path"])
+    # Glue adds --JOB_RUN_ID itself; asking getResolvedOptions for it fails with a conflicting option.
+    run_id = sys.argv[sys.argv.index("--JOB_RUN_ID") + 1]
     glue_context = GlueContext(SparkSession.builder.getOrCreate().sparkContext)
     spark = glue_context.spark_session
     log = glue_context.get_logger()
@@ -84,7 +88,9 @@ def main() -> None:
     log.info(f"rows: input={n_in} output={n_out} quarantine={n_quarantine} duplicates={n_duplicates}")
 
     # Quarantine first: if every row is bad, the rows are still there to look at.
-    quarantine.write.mode("overwrite").parquet(f"{output}/quarantine/")
+    # One prefix per run: the Lambda starts a run per file, and a shared path would be overwritten by the next run
+    # (partitionOverwriteMode=dynamic does not apply to an unpartitioned write). Same run id on a retry = same prefix.
+    quarantine.write.mode("overwrite").parquet(f"{output}/quarantine/run_id={run_id}/")
     if n_out == 0:
         raise ValueError(f"no valid rows in {args['input_path']} (input={n_in}, quarantine={n_quarantine})")
     # repartition: all rows of a month go to one task, so one file per month instead of one per task and month.

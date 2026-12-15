@@ -1580,3 +1580,8 @@ Metastore as catalog (not the design's choice); MinIO (no longer publishes commu
 
 **Found:** a plain compaction leaves dangling delete files; after a partition change it rewrites into the new spec;
 ClickHouse 26.3 fails `count()` of an added column on older files unless a subcolumn optimisation is off.
+
+## D174 · 2026-12-15 · Glue quarantine is written per run (#541)
+- Problem: the job wrote rejected rows with `mode("overwrite")` to the unpartitioned `curated/quarantine/`. `spark.sql.sources.partitionOverwriteMode=dynamic` applies only to partitioned writes, so each run deleted the previous run's rejects. The Lambda (D169) starts one run per file, so the second file removed the rejects of the first.
+- Change: the path is `curated/quarantine/run_id=<JOB_RUN_ID>/`. A retry of the same run writes the same prefix, so it replaces its own files only.
+- Not chosen: `partitionBy("ship_month")` as for the valid rows. Rejected rows often have a NULL `shipping_limit_date`, which is the reason for rejection, and a month partition would still be overwritten by the next file of that month.
