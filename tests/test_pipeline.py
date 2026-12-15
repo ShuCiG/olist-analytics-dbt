@@ -6,6 +6,7 @@ replaced by CSVs written here.
 """
 
 import csv
+import gc
 import json
 import re
 import shutil
@@ -128,7 +129,12 @@ def run(dump: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pyt
 
     def _run(*args: str) -> dict:
         monkeypatch.setattr(sys, "argv", ["pipeline.py", "--duckdb-path", str(db), *args])
-        pipeline.main()
+        try:
+            pipeline.main()
+        finally:
+            # A run that ends in SystemExit leaves its dlt/DuckDB connection in the traceback's
+            # frames; Windows keeps the file locked until it is collected (#529)
+            gc.collect()
         return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     _run.db = db  # type: ignore[attr-defined]
