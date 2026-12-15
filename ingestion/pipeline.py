@@ -141,6 +141,9 @@ WEATHER_COLUMNS = ["state", "weather_date", "precipitation_mm", "temperature_c"]
 # FX rates (#351): daily BRL per USD from this many days before the first purchase (a weekend purchase
 # carries the last business day's rate) to today; the last days are asked again on every run (corrections)
 FX_LEAD_DAYS = 10
+# Purchase years the weather/FX ranges start or end from; Olist's are 2016-2020, the archives start well before 2000
+FEED_FIRST_YEAR = 2000
+FEED_LAST_YEAR = 2100
 FX_TRAILING_DAYS = 7
 FX_COLUMNS = ["rate_date", "brl_per_usd", "source"]
 KAGGLE_DATASET = "olistbr/brazilian-ecommerce"
@@ -787,7 +790,10 @@ def lenient_date(text: str) -> date:
     The weather range comes from raw order times, which the loader checks only for form (read_orders):
     a bad one is dbt's to flag (fault injection: impossible purchase time), not a reason to fail the ingest.
     """
-    year, month, day = int(text[:4]), int(text[5:7]), int(text[8:10])
+    # A year outside the window (1900, 0000, 9999) would ask the feeds for ~100 yearly chunks the
+    # archive does not have, or overflow `date`: it is clamped to the window's edge (#477)
+    year = min(max(int(text[:4]), FEED_FIRST_YEAR), FEED_LAST_YEAR)
+    month, day = int(text[5:7]), int(text[8:10])
     last_day = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
     return date(year, month, min(day, last_day))
 
