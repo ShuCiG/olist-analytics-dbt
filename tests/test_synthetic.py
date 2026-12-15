@@ -4,6 +4,7 @@ The dump is fault_injection's clean one (2018-01 to 2018-06, every data test pas
 on it), so the generated months come from a consistent Olist-format dump.
 """
 
+import gc
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -231,7 +232,12 @@ def run(dump_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys:
 
     def _run(*args: str) -> dict:
         monkeypatch.setattr(sys, "argv", ["pipeline.py", "--duckdb-path", str(db), *args])
-        pipeline.main()
+        try:
+            pipeline.main()
+        finally:
+            # A run that ends in SystemExit leaves its dlt/DuckDB connection in the traceback's
+            # frames; Windows keeps the file locked until it is collected (#529)
+            gc.collect()
         return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     _run.db = db  # type: ignore[attr-defined]
