@@ -63,7 +63,9 @@ def main() -> None:
     from awsglue.job import Job  # pyright: ignore[reportMissingImports]
     from awsglue.utils import getResolvedOptions  # pyright: ignore[reportMissingImports]
 
-    args = getResolvedOptions(sys.argv, ["JOB_NAME", "JOB_RUN_ID", "input_path", "output_path"])
+    args = getResolvedOptions(sys.argv, ["JOB_NAME", "input_path", "output_path"])
+    # Glue adds --JOB_RUN_ID itself; asking getResolvedOptions for it fails with a conflicting option.
+    run_id = sys.argv[sys.argv.index("--JOB_RUN_ID") + 1]
     glue_context = GlueContext(SparkSession.builder.getOrCreate().sparkContext)
     spark = glue_context.spark_session
     log = glue_context.get_logger()
@@ -88,7 +90,7 @@ def main() -> None:
     # Quarantine first: if every row is bad, the rows are still there to look at.
     # One prefix per run: the Lambda starts a run per file, and a shared path would be overwritten by the next run
     # (partitionOverwriteMode=dynamic does not apply to an unpartitioned write). Same run id on a retry = same prefix.
-    quarantine.write.mode("overwrite").parquet(f"{output}/quarantine/run_id={args['JOB_RUN_ID']}/")
+    quarantine.write.mode("overwrite").parquet(f"{output}/quarantine/run_id={run_id}/")
     if n_out == 0:
         raise ValueError(f"no valid rows in {args['input_path']} (input={n_in}, quarantine={n_quarantine})")
     # repartition: all rows of a month go to one task, so one file per month instead of one per task and month.
