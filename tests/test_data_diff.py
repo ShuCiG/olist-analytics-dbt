@@ -65,6 +65,23 @@ def test_plan_picks_built_project_marts_with_keys_and_both_relations() -> None:
     assert models["fct_orders_v2"]["prod"] == {"database": "proj", "schema": "marts", "identifier": "fct_orders"}
 
 
+def test_no_sample_keys_for_a_restricted_primary_key() -> None:
+    def marts(tags: list[str]) -> dict[str, Any]:
+        column = {"constraints": [{"type": "primary_key"}], "policy_tags": tags}
+        node = _model("dim_customers", ["marts", "dim_customers"], "marts", columns={"customer_unique_id": column})
+        return {"metadata": {"project_name": "olist"}, "nodes": {"model.olist.dim_customers": node}}
+
+    built = {"results": [{"unique_id": "model.olist.dim_customers", "status": "success"}]}
+
+    def sample_keys(ci: list[str], prod: list[str]) -> bool:
+        return data_diff.plan(marts(ci), built, marts(prod))[0]["sample_keys"]
+
+    assert not sample_keys(["tag"], ["tag"])
+    assert not sample_keys([], ["tag"])  # the PR drops the tag: prod rows are still restricted
+    assert not sample_keys(["tag"], [])
+    assert sample_keys([], [])
+
+
 IDENTICAL = {"name": "dim_date", "status": "compared", "rows": {"identical": 1460}, "samples": {},
              "only_in_prod": [], "only_in_ci": [], "retyped": [], "differing_columns": []}
 CHANGED = {
