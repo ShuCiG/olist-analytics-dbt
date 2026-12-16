@@ -3,9 +3,9 @@
     A plain hash would not do: the Olist ids are public, so anyone could hash them
     all and map every key back to its id. On BigQuery, where policy tags keep the
     id from most readers, the key is the one value in `pii_keys.customer_key`,
-    generated inside BigQuery and readable only by the accounts that build: it
-    never appears in code, compiled SQL, dbt docs or manifests, only this table
-    name does. Not a dbt source on purpose: unit tests would then need a mock for
+    generated inside BigQuery: it never appears in code, compiled SQL, dbt docs or
+    manifests. Models call the authorized function `pii_functions.customer_key`
+    (infra/pii.tf, D177), so PR CI computes prod's keys without reading the secret. Not a dbt source on purpose: unit tests would then need a mock for
     it on BigQuery and reject one elsewhere. The other engines serve no reader
     without access to the id and use a fixed development key.
 #}
@@ -18,7 +18,7 @@
 {%- endmacro %}
 
 {% macro bigquery__customer_key(id) -%}
-    {{ sha256_hex("concat((select secret from `" ~ target.database ~ ".pii_keys.customer_key`), '|', " ~ id ~ ")") }}
+    `{{ target.database }}.pii_functions.customer_key`({{ id }})
 {%- endmacro %}
 
 {# Hex SHA-256 of a string expression, the same digest on every engine #}

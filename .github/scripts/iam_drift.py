@@ -75,6 +75,11 @@ def managed(state: dict[str, Any]) -> Managed:
             m.bindings.add((f"serviceAccount/{email}", v["role"], v["member"]))
         elif t == "google_bigquery_dataset":
             m.datasets.append(v["dataset_id"])
+        elif t == "google_bigquery_dataset_access" and v.get("routine"):
+            # An authorized routine (pii.tf): an access entry with no role
+            routine = v["routine"][0]
+            entry = {"routine": {"projectId": routine["project_id"], "datasetId": routine["dataset_id"], "routineId": routine["routine_id"]}}
+            m.bindings.add((f"dataset/{v['dataset_id']}", "", dataset_member(entry)))
         elif t == "google_bigquery_dataset_iam_member":
             m.bindings.add((f"dataset/{v['dataset_id']}", v["role"], v["member"]))
         elif t == "google_storage_bucket":
@@ -167,7 +172,8 @@ def read_live(session: Any, m: Managed) -> Live:
     for ds in m.datasets:
         dataset = get(f"https://bigquery.googleapis.com/bigquery/v2/projects/{m.project}/datasets/{ds}")
         for entry in dataset.get("access", []):
-            role = DATASET_ROLES.get(entry["role"], entry["role"])
+            # An authorized view, routine or dataset has no role
+            role = DATASET_ROLES.get(entry.get("role", ""), entry.get("role", ""))
             live.bindings.add((f"dataset/{ds}", role, dataset_member(entry)))
         # The Google provider labels what Terraform creates (pii_keys, D94); any other
         # label was set outside Terraform

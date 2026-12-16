@@ -87,20 +87,54 @@ output "pii_policy_tags" {
 # value in pii_keys.customer_key, generated inside BigQuery by the owner once
 # (infra/README.md) and never written anywhere else; Terraform owns the dataset and
 # its readers, not the value. dbt-runner reads it through its project-level
-# dataEditor, the owner as project owner; CI needs it so its customer_key equals
-# prod's (the PR data diff compares them).
+# dataEditor, the owner as project owner. CI reads nothing here (D177): it calls
+# pii_functions.customer_key below, so that its customer_key equals prod's (the PR
+# data diff compares them) without access to the secret or to deletion_requests.
 resource "google_bigquery_dataset" "pii_keys" {
   dataset_id  = "pii_keys"
   location    = var.location
-  description = "Secret key of the customer_key pseudonym (D94). Readable by the accounts that build only."
+  description = "Secret key of the customer_key pseudonym (D94) and the deletion requests (D105)."
 
   lifecycle {
     prevent_destroy = true
   }
 }
 
-resource "google_bigquery_dataset_iam_member" "pii_keys_ci_reader" {
+resource "google_bigquery_dataset" "pii_functions" {
+  dataset_id  = "pii_functions"
+  location    = var.location
+  description = "Functions that use the secrets of pii_keys without showing them (D177)."
+}
+
+resource "google_bigquery_routine" "customer_key" {
+  dataset_id   = google_bigquery_dataset.pii_functions.dataset_id
+  routine_id   = "customer_key"
+  routine_type = "SCALAR_FUNCTION"
+  language     = "SQL"
+  description  = "customer_key of a customer_unique_id: hex SHA-256 of the secret key, '|' and the id (D94)."
+
+  arguments {
+    name      = "id"
+    data_type = jsonencode({ typeKind = "STRING" })
+  }
+  return_type     = jsonencode({ typeKind = "STRING" })
+  definition_body = "to_hex(sha256(concat((select secret from `${var.project_id}.${google_bigquery_dataset.pii_keys.dataset_id}.customer_key`), '|', id)))"
+}
+
+# Authorized routine: the function reads pii_keys, whoever calls it needs no access there
+resource "google_bigquery_dataset_access" "pii_keys_customer_key" {
   dataset_id = google_bigquery_dataset.pii_keys.dataset_id
+
+  routine {
+    project_id = var.project_id
+    dataset_id = google_bigquery_routine.customer_key.dataset_id
+    routine_id = google_bigquery_routine.customer_key.routine_id
+  }
+}
+
+# To call the function; dbt-runner has its project-level dataEditor
+resource "google_bigquery_dataset_iam_member" "pii_functions_ci_reader" {
+  dataset_id = google_bigquery_dataset.pii_functions.dataset_id
   role       = "roles/bigquery.dataViewer"
   member     = google_service_account.this["olist-ci"].member
 }
