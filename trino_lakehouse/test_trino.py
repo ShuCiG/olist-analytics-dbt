@@ -16,6 +16,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -188,3 +189,13 @@ def test_row_filter_limits_the_analyst_to_one_state() -> None:
     everyone = client.execute("select count(*) from delta.olist.customers", "admin")[0][0]
     assert analyst == sp
     assert 0 < sp < everyone
+
+
+def test_analyst_cannot_read_other_users_queries() -> None:
+    """`system.runtime.queries` carries the SQL text with its literals (#481): an analyst gets only their own."""
+    marker = f"marker-{uuid.uuid4().hex}"
+    client.execute(f"select '{marker} of admin'", "admin")
+    client.execute(f"select '{marker} of analyst'", "analyst")
+    sql = f"select distinct user from system.runtime.queries where query like 'select ''{marker} of %'"
+    assert client.execute(sql, "analyst") == [["analyst"]]
+    assert sorted(client.execute(sql, "admin")) == [["admin"], ["analyst"]]

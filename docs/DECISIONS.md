@@ -1602,3 +1602,10 @@ ClickHouse 26.3 fails `count()` of an added column on older files unless a subco
 - Change: Terraform creates the SQL function `pii_functions.customer_key(id)` and authorizes it on `pii_keys`. The `customer_key` macro calls it on BigQuery, for every target. `olist-ci` reads `pii_functions` only; its grant on `pii_keys` is removed. Values are unchanged.
 - What this does not stop: PR code can still call the function for any id, and `olist-ci` keeps Fine-Grained Reader on the restricted columns (it builds and tests them and reads prod for the data diff), so it can still extract pairs of id and key that exist. The gain is that the secret and the deletion requests cannot be read.
 - Not chosen: a separate key for CI (no function needed, but CI's `customer_key` would differ from prod's in the data diff and in joins with deferred prod tables); accepting the risk as it was.
+
+## D178 · 2026-12-16 · Trino: only admins see other users' queries (#481)
+
+Without a `queries` section, Trino's file-based access control lets every user view every user's queries, and the
+analysts' SELECT on the `system` catalog exposed their SQL text, literals included (reproduced on Trino 470). `rules.json`
+now gives `admins` execute, kill and view, everyone else execute only; a user still sees their own queries. Chosen over
+removing the `system` grant: the rule also covers the web UI and `/v1/query`, which the table grant does not.

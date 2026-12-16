@@ -1,5 +1,9 @@
 {
   "catalogs": [{"allow": "all"}],
+  "queries": [
+    {"group": "admins", "allow": ["execute", "kill", "view"]},
+    {"allow": ["execute"]}
+  ],
   "schemas": [
     {"group": "admins", "owner": true},
     {"group": "analysts", "owner": false}
