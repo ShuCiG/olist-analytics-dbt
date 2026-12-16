@@ -1,7 +1,8 @@
 """Runs jobs as subprocesses and moves them through the state machine.
 
 No shell and no free-form arguments: the command is built from validated fields, and both
-the pipeline and dbt run against the local DuckDB file, never a cloud warehouse.
+the pipeline and dbt run against the local DuckDB file, never a cloud warehouse. DuckDB takes
+one writing process, so those two kinds share a queue with a single worker.
 """
 
 import contextlib
@@ -17,11 +18,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Protocol
 
+import psutil
+
 from api.models import JobKind, JobStatus
 from api.settings import Settings
 from api.store import IllegalTransition, JobRow, JobStore
 
 TAIL_CHARS = 2000
+DUCKDB_WRITERS = frozenset({JobKind.pipeline, JobKind.dbt_build})
 
 
 class Runner(Protocol):
@@ -62,13 +66,33 @@ def build_command(job: JobRow, settings: Settings) -> tuple[list[str], Path, str
     return argv, root, "tsql_parity/report.md"
 
 
-def kill_tree(process: "subprocess.Popen[str]") -> None:
+def kill_tree(pid: int) -> None:
     """Kill the process and what it started (dbt and the pipeline start children)."""
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
     else:
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)
+
+
+def kill_orphan(pid: int, started: float) -> None:
+    """Kill what a job of an earlier service process left running.
+
+    A pid is reused, so the process is killed only if it started when the job's did. On POSIX the
+    job's process group can outlive its leader; a pid that no process has is then still the group's,
+    unless the machine was rebooted since.
+    """
+    try:
+        process = psutil.Process(pid)
+        if abs(process.create_time() - started) > 1:
+            return
+    except psutil.NoSuchProcess:
+        if sys.platform != "win32" and started > psutil.boot_time():
+            kill_tree(pid)
+        return
+    kill_tree(pid)
+    with contextlib.suppress(psutil.NoSuchProcess, psutil.TimeoutExpired):
+        process.wait(timeout=10)
 
 
 class SubprocessRunner:
@@ -77,22 +101,26 @@ class SubprocessRunner:
         self.settings = settings
         self.clock = clock
         self.pool = ThreadPoolExecutor(max_workers=settings.workers, thread_name_prefix="job")
+        self.duckdb_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="duckdb-job")
         self._lock = threading.Lock()
         self._processes: dict[str, subprocess.Popen[str]] = {}
         self._cancelled: set[str] = set()
 
     def submit(self, job_id: str) -> None:
-        self.pool.submit(self._run, job_id)
+        job = self.store.get(job_id)
+        pool = self.duckdb_pool if job is not None and job.kind in DUCKDB_WRITERS else self.pool
+        pool.submit(self._run, job_id)
 
     def cancel(self, job_id: str) -> None:
         with self._lock:
             self._cancelled.add(job_id)
             process = self._processes.get(job_id)
         if process is not None:
-            kill_tree(process)
+            kill_tree(process.pid)
 
     def shutdown(self) -> None:
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.pool, self.duckdb_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _move(self, job_id: str, new: JobStatus, result: dict[str, Any] | None = None) -> JobRow | None:
         """Move the job; None if it was cancelled in the meantime (the cancel wins, the run is dropped)."""
@@ -137,15 +165,17 @@ class SubprocessRunner:
             errors="replace",
             start_new_session=sys.platform != "win32",
         )
+        with contextlib.suppress(psutil.NoSuchProcess):  # already over: nothing to clean up later
+            self.store.set_process(job.id, process.pid, psutil.Process(process.pid).create_time())
         with self._lock:
             self._processes[job.id] = process
             cancelled = job.id in self._cancelled
         if cancelled:  # cancel came between "running" and the start of the process
-            kill_tree(process)
+            kill_tree(process.pid)
         try:
             stdout, stderr = process.communicate(timeout=self.settings.job_timeout_seconds)
         except subprocess.TimeoutExpired:
-            kill_tree(process)
+            kill_tree(process.pid)
             process.communicate()
             return {
                 "exit_code": None,

@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_at REAL,
     finished_at REAL,
     result TEXT,
-    owner TEXT
+    owner TEXT,
+    pid INTEGER,
+    pid_started REAL
 );
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT PRIMARY KEY,
@@ -150,9 +152,11 @@ class JobStore:
         try:
             db.execute("PRAGMA journal_mode=WAL")  # readers do not block the writer; persists in the file
             db.executescript(SCHEMA)
-            # A file made before clients existed has no owner column
-            if "owner" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
-                db.execute("ALTER TABLE jobs ADD COLUMN owner TEXT")
+            # Columns that a file made by an older version lacks
+            existing = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+            for column, kind in (("owner", "TEXT"), ("pid", "INTEGER"), ("pid_started", "REAL")):
+                if column not in existing:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
         finally:
             db.close()
 
@@ -237,6 +241,17 @@ class JobStore:
                     (new.value, now, json.dumps(result) if result is not None else None, job_id),
                 )
             return self._get(db, job_id)
+
+    def set_process(self, job_id: str, pid: int, started: float) -> None:
+        """Remember the job's process, so that a restart can kill what a crash left behind."""
+        with self._tx() as db:
+            db.execute("UPDATE jobs SET pid = ?, pid_started = ? WHERE id = ?", (pid, started, job_id))
+
+    def process_of(self, job_id: str) -> tuple[int, float] | None:
+        """Pid and start time of the job's last process."""
+        with self._tx() as db:
+            row = db.execute("SELECT pid, pid_started FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return (row["pid"], row["pid_started"]) if row and row["pid"] is not None else None
 
     def cancel(self, job_id: str, *, now: float, by: str) -> tuple[JobRow, bool]:
         """Cancel a queued or running job; True if it changed now.

@@ -30,7 +30,7 @@ from api.models import (
     SecretInfo,
 )
 from api.problems import ApiProblem
-from api.runner import Runner, SubprocessRunner
+from api.runner import Runner, SubprocessRunner, kill_orphan
 from api.settings import Settings
 from api.store import (
     MAX_ACTIVE_SECRETS,
@@ -127,7 +127,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         # A restart leaves jobs half done: what was running is lost, what was queued runs again
-        for job in store.unfinished():
+        unfinished = store.unfinished()
+        # First all the processes left behind: a queued job must not start next to one of them
+        for job in unfinished:
+            if job.status is JobStatus.running and (process := store.process_of(job.id)):
+                kill_orphan(*process)
+        for job in unfinished:
             if job.status is JobStatus.running:
                 store.transition(
                     job.id,
