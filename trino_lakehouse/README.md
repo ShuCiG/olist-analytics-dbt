@@ -28,6 +28,9 @@ uv run pytest trino_lakehouse
 | `admins` (`admin`) | everything, unmasked and unfiltered; runs `register_table` |
 | no group | nothing |
 
+Queries (`system.runtime.queries`, web UI, `/v1/query`): everyone runs them, only `admins` view or kill those of
+others; SQL text carries literals (#481).
+
 Identity: every request carries a bearer token (RS256 JWT) over HTTPS. The `issuer` service signs it after a username
 and password and publishes the public key as a JWKS; Trino fetches the key from that URL, checks issuer and audience,
 and takes the user from `sub`. The groups of that user come from Trino's file group provider (`groups.txt`, written by
