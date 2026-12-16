@@ -25,7 +25,10 @@ uv run uvicorn api.app:create_app --factory          # http://127.0.0.1:8000/doc
 ```
 
 Job state lives in `data/api_jobs.sqlite3` (`API_DB_PATH`). A restart marks jobs that were running as failed
-(`interrupted by a service restart`) and runs the queued ones again.
+(`interrupted by a service restart`), kills their processes if they are still alive and runs the queued ones again.
+
+`pipeline` and `dbt_build` jobs write the DuckDB file, which takes one writer: they run one at a time, in the order
+they arrived. `API_WORKERS` (default 2) applies to the other jobs (parity).
 
 ## Clients and roles
 

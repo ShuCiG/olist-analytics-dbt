@@ -7,12 +7,14 @@ so no pipeline or dbt process runs here (one test drives the real runner with a 
 import asyncio
 import json
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx
+import psutil
 import pytest
 from fastapi import FastAPI
 
@@ -345,6 +347,42 @@ async def test_restart_fails_running_jobs_and_requeues_queued_ones(api: Api):
     assert lost.result is not None
     assert lost.result["summary"] == "interrupted by a service restart"
     assert api.runner.submitted == [queued]
+
+
+def sleeper() -> "subprocess.Popen[bytes]":
+    argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+    return subprocess.Popen(argv, start_new_session=sys.platform != "win32")
+
+
+@pytest.mark.parametrize(("offset", "killed"), [(0.0, True), (-3600.0, False)])
+async def test_restart_kills_the_process_of_a_running_job_and_only_that_one(api: Api, offset: float, killed: bool):
+    job_id = (await api.start()).json()["id"]
+    api.store.transition(job_id, JobStatus.running, now=NOW)
+    process = sleeper()
+    try:
+        # An older start time: the pid now belongs to another process
+        api.store.set_process(job_id, process.pid, psutil.Process(process.pid).create_time() + offset)
+        async with api.app.router.lifespan_context(api.app):
+            pass
+        assert (not psutil.pid_exists(process.pid) or process.poll() is not None) is killed
+    finally:
+        process.kill()
+        process.wait()
+
+
+async def test_jobs_that_write_duckdb_run_one_at_a_time(api: Api, monkeypatch: pytest.MonkeyPatch):
+    # Each run fails (exit 1) if the file of the other is there
+    script = "import os, sys, time; os.close(os.open('lock', os.O_CREAT | os.O_EXCL)); time.sleep(0.5); os.remove('lock')"
+    stub = ([sys.executable, "-c", script], api.settings.db_path.parent, None)
+    monkeypatch.setattr(runner_module, "build_command", lambda job, settings: stub)  # pyright: ignore[reportUnknownLambdaType]
+    ids = [(await api.start(key=key)).json()["id"] for key in ("a", "b", "c")]
+    runner = SubprocessRunner(api.store, api.settings, api.clock)
+    for job_id in ids:
+        runner.submit(job_id)
+    runner.duckdb_pool.shutdown(wait=True)
+
+    jobs = [api.store.get(job_id) for job_id in ids]
+    assert [(job.status, job.attempts) for job in jobs if job] == [(JobStatus.succeeded, 1)] * 3
 
 
 async def test_runner_retries_a_failed_command_then_gives_up(api: Api, monkeypatch: pytest.MonkeyPatch):

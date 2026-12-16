@@ -1590,3 +1590,9 @@ ClickHouse 26.3 fails `count()` of an added column on older files unless a subco
 - Problem: the data diff comment (D73) lists up to 3 sample keys per status. The key of `dim_customers` is `customer_unique_id`, tagged `person_id` (D94), and PR comments of a public repository are public. The Olist ids are public data, but posting them contradicts the classification.
 - Change: when a column of the primary key has a policy tag, in the CI manifest or in the prod manifest, the macro keeps no sample keys. Row counts and differing columns are still reported. Prod is checked too, so a PR that removes the tag does not publish prod ids.
 - Not chosen: showing `customer_key` instead. It exists on one side of this problem only (`dim_customers`), needs a second query per status, and the samples are a debugging aid that the reviewer can get with a query of their own.
+
+## D176 · 2026-12-16 · API: one DuckDB job at a time, orphaned job processes killed on restart (#466)
+- Problem: with 2 workers a `pipeline` job and a `dbt_build` job could write the same DuckDB file at once; one failed on the file lock, was retried, and both could end failed. After a restart, running jobs were marked failed but their processes could still run and collide with the resubmitted queued jobs.
+- Change: `pipeline` and `dbt_build` share a queue with one worker; `API_WORKERS` applies to the other kinds. A separate queue rather than a lock: a waiting job stays `queued`, holds no worker of the parity jobs and keeps its order.
+- The pid and start time of each job's process are stored. On start-up, before anything is resubmitted, the process of a `running` job is killed if a process with that pid started at that time (`psutil`), so a reused pid is left alone. On POSIX a process group that outlived its leader is killed too, unless the machine was rebooted since.
+- Limit: on Windows there are no process groups, so children of a job process that already died are not found.

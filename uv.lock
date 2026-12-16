@@ -2296,6 +2296,7 @@ dependencies = [
 api = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "psutil" },
     { name = "uvicorn" },
 ]
 dashboard = [
@@ -2347,6 +2348,7 @@ requires-dist = [
 api = [
     { name = "fastapi", specifier = ">=0.140.0" },
     { name = "httpx", specifier = ">=0.28.1" },
+    { name = "psutil", specifier = ">=7.2.2" },
     { name = "uvicorn", specifier = ">=0.54.0" },
 ]
 dashboard = [

@@ -23,6 +23,7 @@ dependencies = [
 api = [
     "fastapi>=0.140.0",
     "httpx>=0.28.1",
+    "psutil>=7.2.2",  # api/runner.py: is a stored pid still the job's process
     "uvicorn>=0.54.0",
 ]
 dashboard = [
