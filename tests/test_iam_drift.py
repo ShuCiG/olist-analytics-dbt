@@ -2,6 +2,7 @@
 allowlist, on a fake state and fake API responses (no GCP calls)."""
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -192,6 +193,19 @@ def test_secret_reader_added_in_the_console_is_reported() -> None:
     ]
 
 
+def test_authorized_routine_passes_only_when_terraform_manages_it() -> None:
+    # An access entry with no role (pii_keys, D177): read live as ("", "routine:...")
+    routine = {"projectId": P, "datasetId": "pii_functions", "routineId": "customer_key"}
+    live = iam_drift.dataset_member({"routine": routine})
+    state = resource("google_bigquery_dataset_access", dataset_id="marts", routine=[{"project_id": P, "dataset_id": "pii_functions", "routine_id": "customer_key"}])
+    managed = iam_drift.managed({"values": {"root_module": {"resources": [state]}}})
+    assert managed.bindings == {("dataset/marts", "", live)}
+
+    responses = api()
+    responses[f"https://bigquery.googleapis.com/bigquery/v2/projects/{P}/datasets/marts"]["access"].append({"routine": routine})
+    assert check(responses) == [f"binding  dataset/marts    {live}"]
+
+
 def test_terraform_attribution_label_is_not_a_change() -> None:
     assert check(api(labels={"goog-terraform-provisioned": "true"})) == []
 
@@ -293,3 +307,10 @@ def test_policies_are_requested_in_version_3() -> None:
     iam_drift.read_live(session, m)
     assert session.post_bodies
     assert all(b == {"options": {"requestedPolicyVersion": 3}} for b in session.post_bodies)
+
+
+def test_no_grant_on_pii_keys_in_terraform() -> None:
+    # CI calls pii_functions.customer_key instead of reading the secret (D177)
+    code = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "infra").glob("*.tf"))
+    grants = [block for block in re.split(r"(?m)^(?=resource )", code) if block.startswith('resource "google_bigquery_dataset_iam_')]
+    assert grants and not [block for block in grants if "pii_keys" in block.split("\n}", 1)[0]]
