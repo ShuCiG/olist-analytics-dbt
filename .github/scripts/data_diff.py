@@ -58,6 +58,11 @@ def primary_key(manifest: dict[str, Any], unique_id: str) -> list[str]:
     return []
 
 
+def restricted_key(node: dict[str, Any], pk: list[str]) -> bool:
+    """A key column carries a policy tag: its values must not reach the public comment (#464)."""
+    return any(node.get("columns", {}).get(column, {}).get("policy_tags") for column in pk)
+
+
 def relation(node: dict[str, Any]) -> dict[str, str]:
     return {"database": node["database"], "schema": node["schema"], "identifier": node["alias"]}
 
@@ -73,9 +78,12 @@ def plan(ci_manifest: dict[str, Any], run_results: dict[str, Any], prod_manifest
         if node["package_name"] != ci_manifest["metadata"]["project_name"] or node["fqn"][1] != "marts":
             continue
         prod = prod_manifest["nodes"].get(unique_id)
+        pk = primary_key(ci_manifest, unique_id)
         models.append({
             "name": node["name"] + (f"_v{node['version']}" if node.get("version") else ""),
-            "pk": primary_key(ci_manifest, unique_id),
+            "pk": pk,
+            # Prod too: a PR that drops the tag still compares the restricted rows of prod
+            "sample_keys": not any(restricted_key(n, pk) for n in (node, prod) if n),
             "ci": relation(node),
             "prod": relation(prod) if prod else None,
         })
@@ -162,6 +170,7 @@ def render(results: list[dict[str, Any]], run_url: str = "", error: str = "") ->
         "Rows matched on the primary key, shared columns compared (dbt-labs/audit_helper), "
         f"floats rounded to {FLOAT_DECIMALS} decimals (ML retrain noise; a value on a rounding boundary can still show as modified). "
         "Changes merged to main after this branch was cut show up here too, reversed: rebase to drop them. "
+        "No sample keys where the key is a restricted column. "
         "Updated on every push.</sub>",
     ]
     return "\n".join(lines) + "\n"

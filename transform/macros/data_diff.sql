@@ -4,12 +4,13 @@
     models (the marts this run built), their primary keys and both relations from
     the CI and prod manifests:
         dbt -q run-operation data_diff --target ci --args '{float_decimals: 9,
-            models: [{name, pk, ci: {database, schema, identifier}, prod: {...} or none}]}'
+            models: [{name, pk, sample_keys, ci: {database, schema, identifier}, prod: {...} or none}]}'
     Per model:
     - columns only in prod / only in CI, and columns whose type changed (metadata, no query);
     - rows by status over the shared columns, matched on the primary key
       (compare_and_classify_relation_rows): identical, modified, added (only in
-      CI), removed (only in prod), nonunique_pk; plus up to 3 sample keys a status;
+      CI), removed (only in prod), nonunique_pk; plus up to 3 sample keys a status,
+      none when sample_keys is false (the key is a restricted column, #464);
     - only when rows were modified: which shared columns differ
       (compare_which_query_columns_differ), one more query.
     Float columns are compared rounded to float_decimals: a retrain with unchanged
@@ -27,7 +28,7 @@
         {% elif prod is none %}
             {% do result.update({'status': 'new'}) %}
         {% else %}
-            {% do result.update(_data_diff_relations(prod, ci, model.pk, float_decimals)) %}
+            {% do result.update(_data_diff_relations(prod, ci, model.pk, float_decimals, model.sample_keys)) %}
         {% endif %}
         {% do results.append(result) %}
     {% endfor %}
@@ -48,7 +49,7 @@
     {{ return("select " ~ selected | join(", ") ~ " from " ~ relation) }}
 {% endmacro %}
 
-{% macro _data_diff_relations(prod, ci, pk, float_decimals) %}
+{% macro _data_diff_relations(prod, ci, pk, float_decimals, sample_keys) %}
     {% set prod_columns = adapter.get_columns_in_relation(prod) %}
     {% set ci_columns = adapter.get_columns_in_relation(ci) %}
     {% set prod_types, ci_types = {}, {} %}
@@ -95,7 +96,7 @@
     {% set rows, samples = {}, {} %}
     {% for row in run_query(rows_sql).rows %}
         {% do rows.update({row['row_status']: row['rows_in_status'] | int}) %}
-        {% if row['row_status'] != 'identical' %}
+        {% if sample_keys and row['row_status'] != 'identical' %}
             {% set keys = samples.setdefault(row['row_status'], []) %}
             {% if row['sample_key'] not in keys %}{% do keys.append(row['sample_key']) %}{% endif %}
         {% endif %}

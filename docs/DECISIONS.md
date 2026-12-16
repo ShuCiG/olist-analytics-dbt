@@ -1585,3 +1585,8 @@ ClickHouse 26.3 fails `count()` of an added column on older files unless a subco
 - Problem: the job wrote rejected rows with `mode("overwrite")` to the unpartitioned `curated/quarantine/`. `spark.sql.sources.partitionOverwriteMode=dynamic` applies only to partitioned writes, so each run deleted the previous run's rejects. The Lambda (D169) starts one run per file, so the second file removed the rejects of the first.
 - Change: the path is `curated/quarantine/run_id=<JOB_RUN_ID>/`. A retry of the same run writes the same prefix, so it replaces its own files only.
 - Not chosen: `partitionBy("ship_month")` as for the valid rows. Rejected rows often have a NULL `shipping_limit_date`, which is the reason for rejection, and a month partition would still be overwritten by the next file of that month.
+
+## D175 · 2026-12-16 · No sample keys in the data diff for a restricted primary key (#464)
+- Problem: the data diff comment (D73) lists up to 3 sample keys per status. The key of `dim_customers` is `customer_unique_id`, tagged `person_id` (D94), and PR comments of a public repository are public. The Olist ids are public data, but posting them contradicts the classification.
+- Change: when a column of the primary key has a policy tag, in the CI manifest or in the prod manifest, the macro keeps no sample keys. Row counts and differing columns are still reported. Prod is checked too, so a PR that removes the tag does not publish prod ids.
+- Not chosen: showing `customer_key` instead. It exists on one side of this problem only (`dim_customers`), needs a second query per status, and the samples are a debugging aid that the reviewer can get with a query of their own.
