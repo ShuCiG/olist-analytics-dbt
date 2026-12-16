@@ -104,6 +104,10 @@ resource "google_bigquery_dataset" "pii_functions" {
   dataset_id  = "pii_functions"
   location    = var.location
   description = "Functions that use the secrets of pii_keys without showing them (D177)."
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "google_bigquery_routine" "customer_key" {
