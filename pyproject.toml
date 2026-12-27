@@ -58,6 +58,9 @@ tsql = [
 # `uv sync` installs the dashboard too (CI type-checks and smoke-tests it)
 [tool.uv]
 default-groups = ["dev", "dashboard", "metricflow", "tsql", "api"]
+# orjson <= 3.13.0 has memory-safety holes and no fixed release (#553). Only dlt asks for it
+# and falls back to simplejson without it. Drop this line once a fixed orjson is out
+exclude-dependencies = ["orjson"]
 
 # Python unit tests (tests/): `uv run pytest`. The dashboard smoke test needs built
 # marts and runs separately (`uv run pytest dashboard`)
