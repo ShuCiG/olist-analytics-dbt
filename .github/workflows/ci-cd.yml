@@ -639,7 +639,7 @@ jobs:
       # datasets slim CI defers to, writes only the ci_* datasets it creates. GCP
       # lets only pull_request tokens of this repo impersonate it (infra/wif.tf).
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: olist-ci@olist-analytics-dbt-472315.iam.gserviceaccount.com
@@ -798,7 +798,7 @@ jobs:
           key: kagglehub-olistbr-brazilian-ecommerce-v2
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: olist-ci@olist-analytics-dbt-472315.iam.gserviceaccount.com
@@ -964,7 +964,7 @@ jobs:
           key: kagglehub-olistbr-brazilian-ecommerce-v2
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: dbt-runner@olist-analytics-dbt-472315.iam.gserviceaccount.com
@@ -1292,7 +1292,7 @@ jobs:
           echo "Elementary report failed: stub page published" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload docs artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
         with:
           path: _site
 
