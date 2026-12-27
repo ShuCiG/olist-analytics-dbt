@@ -2,7 +2,7 @@
 # built from uv.lock: same versions as local dev and CI, and no dependency clash
 # with Airflow's own packages. Cosmos calls dbt from there as a subprocess.
 # Base images by digest (a tag can be re-pushed); Dependabot proposes updates
-FROM apache/airflow:3.4.0-python3.12@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb
+FROM apache/airflow:3.4.1-python3.12@sha256:b988b8debfe3aa993395fb5d276547e50c0e4dd38f53ecac457cb38586b8e3e7
 
 COPY --from=ghcr.io/astral-sh/uv:0.10.4@sha256:4cac394b6b72846f8a85a7a0e577c6d61d4e17fe2ccee65d9451a8b3c9efb4ac /uv /usr/local/bin/uv
 
