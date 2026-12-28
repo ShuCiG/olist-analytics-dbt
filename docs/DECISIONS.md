@@ -1611,3 +1611,10 @@ Without a `queries` section, Trino's file-based access control lets every user v
 analysts' SELECT on the `system` catalog exposed their SQL text, literals included (reproduced on Trino 470). `rules.json`
 now gives `admins` execute, kill and view, everyone else execute only; a user still sees their own queries. Chosen over
 removing the `system` grant: the rule also covers the web UI and `/v1/query`, which the table grant does not.
+
+## D179 · 2026-12-28 · Each engine runs on its own: the weekly Databricks run is back on GitHub's schedule (#556)
+- Rule: the engines share the source dump and the code (dlt loader, dbt project), nothing else. An engine must not read from another one, nor need another cloud to start.
+- Two things broke it. The Lakeflow pipeline `BQIngestion`, made by hand in the workspace, copied `customers` from BigQuery and failed from 2026-12-15, when its GCP account was deleted. The catalog `olist` got the same months straight from the loader, and the pipeline, its job and its table were deleted (#555). And Cloud Scheduler started the weekly `databricks.yml` (D95).
+- Change: `databricks.yml` has a GitHub `schedule` again (Mondays 06:17 UTC), and the Cloud Scheduler job is removed. This takes back the timer part of D95. Its reason still holds, GitHub starts scheduled runs hours late and may drop one, but the exact time matters little for a weekly check, and the watchdog of D95 (no successful run within 7.5 days) runs on GitHub too and stays.
+- Consequence of separate engines: a deletion request (D105) is applied per warehouse. Databricks has no request table, so a person deleted from BigQuery is still in the catalog `olist`.
+- Left for later: the idle dispatcher in GCP with its GitHub token (#557), so that going back stays easy until a few scheduled runs have arrived.

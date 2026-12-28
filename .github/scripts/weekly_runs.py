@@ -1,10 +1,9 @@
 """Missed weekly engine runs (job `weekly-runs` in drift.yml, D95).
 
-Cloud Scheduler dispatches databricks.yml every Monday
-(infra/scheduler.tf). A dispatch can fail without any GitHub run to send the failure
-email: an expired token, a disabled job, a workflow error. This fails when a weekly
-workflow has no successful run on main within MAX_AGE, whatever started it
-(the dispatch or a manual run). A failed run sends its own email (notify-failure).
+GitHub's schedule starts databricks.yml every Monday (D179), best effort: a run can
+come hours late or be dropped, and then no run is there to send the failure email.
+This fails when a weekly workflow has no successful run on main within MAX_AGE,
+whatever started it (the schedule or a manual run). A failed run sends its own email (notify-failure).
 A run that skipped its work because the Free Edition warehouse stayed down ends
 `success` too (D78): it counts only when its ingest step ran (#483), so a week of
 skips fails here once instead of staying silent.
@@ -89,7 +88,7 @@ def main() -> None:
     if found:
         for line in found:
             print(f"::error::{line}")
-        print("Weekly dispatch missed: check Cloud Scheduler jobs and Workflows executions (docs/RUNNING.md, Weekly runs)")
+        print("Weekly run missed: start it by hand, `gh workflow run databricks.yml` (docs/RUNNING.md, Weekly runs)")
         sys.exit(1)
     print(f"Every weekly workflow succeeded within {MAX_AGE}")
 

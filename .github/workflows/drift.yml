@@ -8,9 +8,8 @@ name: Terraform drift
 # allowlist (D62). Job sa-keys flags service account keys older than the limit in
 # infra/sa_keys.yaml or on accounts that should have none (D63). Read-only: all
 # run as terraform-plan (infra/drift.tf, viewer roles only), and nothing takes the
-# state lock. Job weekly-runs flags a weekly engine run that Cloud Scheduler failed
-# to start (D95); it reads GitHub only. This workflow stays on GitHub's schedule
-# (late by hours, D95) so that it doesn't depend on the dispatch it watches.
+# state lock. Job weekly-runs flags a weekly engine run that GitHub's schedule
+# dropped (D95, D179); it reads GitHub only.
 on:
   schedule:
     - cron: "0 5 * * *"  # daily 05:00 UTC
@@ -172,8 +171,8 @@ jobs:
       - name: Check key age
         run: uv run python .github/scripts/sa_keys.py olist-analytics-dbt-472315
 
-  # databricks.yml is started by Cloud Scheduler (infra/scheduler.tf);
-  # a dispatch that fails leaves no run behind to send an email
+  # databricks.yml is started by GitHub's schedule (D179); a scheduled run that
+  # GitHub drops leaves no run behind to send an email
   weekly-runs:
     name: Weekly engine runs
     if: github.ref == 'refs/heads/main'

@@ -1,24 +1,13 @@
-# Weekly engine runs on time (D95). GitHub's `schedule` event is best effort: on this
-# repo it fired 4-8 h late and may drop runs under load. Cloud Scheduler starts a
-# Cloud Workflows execution at the exact minute; the workflow reads a GitHub token
-# from Secret Manager and calls the `workflow_dispatch` API for one workflow file.
-# A missed or failed dispatch shows up in the daily drift check (job weekly-runs in
-# .github/workflows/drift.yml), which stays on GitHub's schedule on purpose: the
-# watchdog must not depend on what it watches.
+# GitHub workflow dispatcher (D95), idle since D179: the weekly Databricks run moved to
+# GitHub's own schedule and its Cloud Scheduler job is gone. What is left, a Cloud
+# Workflows workflow that reads a GitHub token from Secret Manager and calls the
+# `workflow_dispatch` API, is to be removed with #557.
 #
 # The token's value never passes through Terraform (it would sit in the state):
-# this file makes the empty secret, the owner adds a version with gcloud
-# (docs/RUNNING.md, "Weekly runs"). Free tier: 3 Scheduler jobs per billing
-# account, Workflows and Secret Manager far below their free quotas.
+# this file makes the empty secret, the owner added a version with gcloud.
 
 locals {
   dispatch_region = "europe-west1"
-
-  # Scheduler job -> workflow file and cron (UTC); off the full hour like the old
-  # GitHub schedules
-  weekly_dispatches = {
-    weekly-databricks = { workflow = "databricks.yml", cron = "17 6 * * 1" } # Mondays 06:17
-  }
 }
 
 resource "google_service_account" "github_dispatch" {
@@ -48,7 +37,7 @@ resource "google_secret_manager_secret_iam_member" "github_dispatch" {
   member    = google_service_account.github_dispatch.member
 }
 
-# Scheduler starts executions as github-dispatch; the workflow itself runs as it too
+# Executions are started as github-dispatch; the workflow itself runs as it too
 resource "google_project_iam_member" "github_dispatch_invoker" {
   project = var.project_id
   role    = "roles/workflows.invoker"
@@ -63,27 +52,4 @@ resource "google_workflows_workflow" "github_dispatch" {
   source_contents = file("${path.module}/workflows/github_dispatch.yaml")
 
   depends_on = [google_project_service.this]
-}
-
-resource "google_cloud_scheduler_job" "weekly" {
-  for_each = local.weekly_dispatches
-
-  name      = each.key
-  region    = local.dispatch_region
-  schedule  = each.value.cron
-  time_zone = "Etc/UTC"
-
-  http_target {
-    http_method = "POST"
-    uri         = "https://workflowexecutions.googleapis.com/v1/${google_workflows_workflow.github_dispatch.id}/executions"
-    body        = base64encode(jsonencode({ argument = jsonencode({ workflow = each.value.workflow }) }))
-    headers     = { "Content-Type" = "application/json" }
-
-    oauth_token {
-      service_account_email = google_service_account.github_dispatch.email
-      scope                 = "https://www.googleapis.com/auth/cloud-platform"
-    }
-  }
-
-  depends_on = [google_project_iam_member.github_dispatch_invoker]
 }
