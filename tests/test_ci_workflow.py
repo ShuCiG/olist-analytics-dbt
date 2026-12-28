@@ -477,8 +477,9 @@ def test_databricks_runs_on_main_only() -> None:
     # no pull_request trigger, so PR code never runs next to it
     workflow = _databricks()
     triggers = workflow[True]  # PyYAML reads the `on:` key as boolean True
-    # Weekly runs come from Cloud Scheduler as workflow_dispatch (D95)
-    assert set(triggers) == {"workflow_dispatch"}
+    # Weekly on GitHub's schedule, no GCP needed (D179)
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert triggers["schedule"] == [{"cron": "17 6 * * 1"}]
     job = workflow["jobs"]["dbt-build-databricks"]
     assert job["environment"] == "databricks-ci"
     assert MAIN_ONLY in job["if"]

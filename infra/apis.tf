@@ -9,7 +9,7 @@ locals {
     "billingbudgets.googleapis.com",       # budget below
     "cloudbilling.googleapis.com",         # billing account IAM (drift.tf)
     "cloudresourcemanager.googleapis.com", # project IAM, Terraform itself
-    "cloudscheduler.googleapis.com",       # weekly dispatch jobs (scheduler.tf)
+    "cloudscheduler.googleapis.com",       # no job left since D179, off with #557
     "datacatalog.googleapis.com",          # policy tag taxonomy for column-level security (pii.tf)
     "iam.googleapis.com",                  # service accounts below
     "iamcredentials.googleapis.com",       # service account impersonation (wif.tf)

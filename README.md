@@ -667,8 +667,8 @@ Weekly and on demand, a separate workflow loads a few months into Databricks and
 service principal limited to its own catalog, tests both data contracts on those tables, then drops the run's schemas and the Python model's notebooks
 ([D58](docs/DECISIONS.md), [D64](docs/DECISIONS.md), [D81](docs/DECISIONS.md)). When Free Edition can't start the warehouse, the run waits up to
 20 minutes, then ends as skipped with a warning instead of a failure email ([D78](docs/DECISIONS.md)).
-Cloud Scheduler starts it on time through GitHub's dispatch API (GitHub's own `schedule` fired hours late), and the
-daily drift check fails when a week was missed ([D95](docs/DECISIONS.md)). A weekly Snowflake workflow ran the same way
+GitHub's own schedule starts it, so the engine depends on no other cloud ([D179](docs/DECISIONS.md)); it can come hours
+late, and the daily drift check fails when a week was missed ([D95](docs/DECISIONS.md)). A weekly Snowflake workflow ran
 during the trial ([D85](docs/DECISIONS.md)); since it ended it is manual and skips without its secret ([D139](docs/DECISIONS.md)).
 
 Three PR comments, updated on each push, come from the BigQuery build. The **column impact** names who a change

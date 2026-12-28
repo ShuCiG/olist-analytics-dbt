@@ -22,7 +22,7 @@ locals {
     "roles/bigquery.metadataViewer",         # datasets and their access lists, no table data
     "roles/datacatalog.viewer",              # PII taxonomy and policy tags (pii.tf)
     "roles/analyticshub.viewer",             # exchange and listing (analytics_hub.tf)
-    "roles/cloudscheduler.viewer",           # weekly dispatch jobs (scheduler.tf)
+    "roles/cloudscheduler.viewer",           # no job left since D179, off with #557
     "roles/workflows.viewer",                # dispatch workflow (scheduler.tf)
     "roles/secretmanager.viewer",            # the token's secret: metadata, never its value
     "roles/serviceusage.serviceUsageViewer", # enabled APIs, quota override

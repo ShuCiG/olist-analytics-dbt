@@ -324,14 +324,6 @@ run "weekly_dispatch" {
     )
     error_message = "github-dispatch holds workflows.invoker on the project and secretAccessor on its secret only."
   }
-
-  assert {
-    condition = alltrue([
-      for j in google_cloud_scheduler_job.weekly :
-      j.time_zone == "Etc/UTC" && j.http_target[0].oauth_token[0].service_account_email == google_service_account.github_dispatch.email
-    ])
-    error_message = "Weekly jobs run in UTC as github-dispatch."
-  }
 }
 
 run "analytics_hub" {
